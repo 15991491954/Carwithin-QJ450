@@ -37,3 +37,19 @@ __pycache__/
 # Local analysis artifacts
 analysis/
 reference/
+
+# CarWithin-QJ450: Android-only repository. iOS sources, docs, test APKs and logs stay local only.
+/local-setup/
+/docs/
+/AGENTS.md
+/App/
+/Sources/
+/TDSCarKit.xcodeproj/
+/Package.swift
+/Tests/
+/Tools/
+/ThirdParty/
+/Legacy62Original/
+/ProjectionWidget/
+/HTTPS-SETUP.md
+/UPDATE-PROTOCOL.md
