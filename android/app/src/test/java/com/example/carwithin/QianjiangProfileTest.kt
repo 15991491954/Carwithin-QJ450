@@ -50,6 +50,17 @@ class QianjiangProfileTest {
     }
 
     @Test
+    fun qianjiangKeepsSdkGenericAckForCommandsUpstreamSpecialCasedForOtherModels() {
+        // 合并原作者代码后 0x10600/0x10200/0x107a0 有了车型专用分支；钱江仍须按 SDK 通用规则回 command+1。
+        for (command in intArrayOf(0x10600, 0x10200, 0x107a0, 0x10430, 0x10630)) {
+            assertTrue("0x" + Integer.toHexString(command), TailingConnection.easyConnSdkAcksUnregistered(command))
+        }
+        for (command in intArrayOf(0x70000001, 0x80000010.toInt(), 0x60000020, 0x40010, 0x30020, 0x30030, 0x30040, 0x102b0)) {
+            assertFalse("0x" + Integer.toHexString(command), TailingConnection.easyConnSdkAcksUnregistered(command))
+        }
+    }
+
+    @Test
     fun qianjiangProfileUsesEasyConnWithWaitForCallback() {
         val profile = StreamProfile.easyConnQianjiang(800, 400, 30, 3500000)
         assertEquals(StreamProfile.Transport.EASYCONN_QJ_TCP, profile.transport())

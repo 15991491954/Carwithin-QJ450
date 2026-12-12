@@ -594,15 +594,21 @@ final class TailingConnection implements AutoCloseable {
                     else listener.log("EasyConn 10922 收到 0x104a0");
                 }
                 case 0x10600 -> {
-                    if (!profile.cfmoto800Mtx()) continue;
-                    sendControlBytes(socket,command+1,request.id(),easyConnTimeSyncReply(request.payload()));
-                    continue;
+                    if (profile.cfmoto800Mtx()) {
+                        sendControlBytes(socket,command+1,request.id(),easyConnTimeSyncReply(request.payload()));
+                        continue;
+                    }
+                    // 钱江在合并原作者的车型分支前按 EasyConn SDK 通用规则确认这些命令，这里保持不变。
+                    if (!profile.qianjiang()) continue;
+                    logQianjiangGenericAck(command,request.payload().length);
                 }
                 case 0x10200 -> {
-                    if (!profile.zontes150D()) continue;
+                    if (profile.qianjiang()) logQianjiangGenericAck(command,request.payload().length);
+                    else if (!profile.zontes150D()) continue;
                 }
                 case 0x107a0 -> {
-                    if (!profile.ufr150Vvl()) continue;
+                    if (profile.qianjiang()) logQianjiangGenericAck(command,request.payload().length);
+                    else if (!profile.ufr150Vvl()) continue;
                 }
                 case 0x103b0 -> {
                     if (!acksEasyConnStatus()) continue;
@@ -698,15 +704,11 @@ final class TailingConnection implements AutoCloseable {
                 }
                 default -> {
                     listener.log("EasyConn 10922 其他命令 0x" + Integer.toHexString(command) + " (" + request.payload().length + "B)");
-                    int high=command & 0xff000000;
-                    boolean isReply=(command & 1)!=0;
-                    boolean excluded=isReply || high==0x80000000 || high==0x60000000
-                        || command==0x40010 || command==0x30020 || command==0x30030
-                        || command==0x30040 || command==0x102b0;
+                    boolean excluded=!easyConnSdkAcksUnregistered(command);
                     if (profile.qianjiang()) {
                         // EasyConn SDK 对未登记命令统一回 command+1（空载荷），这里保持一致。
                         if (excluded) continue;
-                        listener.step("EasyConn 未登记命令", "0x"+Integer.toHexString(command)+" 长度 "+request.payload().length+"，已按通用规则确认");
+                        logQianjiangGenericAck(command,request.payload().length);
                     } else if ((!profile.hondaTft() && !profile.easyConnBle() && !profile.cfmoto800Mtx() && !profile.qj600Rs() &&
                         !profile.travel23() && profile.transport()!=StreamProfile.Transport.NS150GX_TCP) || excluded) {
                         continue;
@@ -816,6 +818,21 @@ final class TailingConnection implements AutoCloseable {
             .putShort((short)(width&~15)).putShort((short)(height&~15));
         if (extendProtocol!=0) reply.put(extendProtocol);
         return reply.array();
+    }
+
+    /**
+     * EasyConn SDK 对未登记命令统一回 command+1（空载荷）；回复类（奇数）、0x8/0x6 高位命令
+     * 以及 0x40010、0x30020/30/40、0x102b0 除外。钱江沿用这条规则。
+     */
+    static boolean easyConnSdkAcksUnregistered(int command) {
+        int high=command & 0xff000000;
+        return (command & 1)==0 && high!=0x80000000 && high!=0x60000000
+            && command!=0x40010 && command!=0x30020 && command!=0x30030
+            && command!=0x30040 && command!=0x102b0;
+    }
+
+    private void logQianjiangGenericAck(int command,int length) {
+        listener.step("EasyConn 未登记命令", "0x"+Integer.toHexString(command)+" 长度 "+length+"，已按通用规则确认");
     }
 
     /** 原作者为这些 EasyConn 车型确认 0x10040 / 0x10430 / 0x103b0 / 0x104a0 / 0x10630 状态命令。 */
