@@ -13,7 +13,7 @@ class QianjiangProfileTest {
             .putShort(800).putShort(352).putInt(0).putInt(2).putInt(2)
             .putShort(0).putShort(0).putInt(4_194_304).put(byteArrayOf(0, 0, 1, 0, 0, 0, 0, 0)).array()
 
-        val reply = TailingConnection.easyConnCaptureReply(config)
+        val reply = TailingConnection.easyConnQianjiangCaptureReply(config)
 
         assertEquals(8, reply.size)
         val fields = java.nio.ByteBuffer.wrap(reply).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -28,7 +28,7 @@ class QianjiangProfileTest {
             .putShort(800).putShort(352).putInt(0).putInt(2).putInt(2)
             .putShort(0).putShort(0).putInt(4_194_304).put(byteArrayOf(0, 0, 1, 0, 0, 7, 0, 0)).array()
 
-        val reply = TailingConnection.easyConnCaptureReply(config)
+        val reply = TailingConnection.easyConnQianjiangCaptureReply(config)
 
         assertEquals(9, reply.size)
         assertEquals(7, reply[8].toInt())
@@ -41,7 +41,7 @@ class QianjiangProfileTest {
             .putShort(810).putShort(350).putInt(0).putInt(2).putInt(2)
             .putShort(0).putShort(0).putInt(4_194_304).put(byteArrayOf(0, 0, 1, 0, 0, 0, 0, 0)).array()
 
-        val reply = TailingConnection.easyConnCaptureReply(config)
+        val reply = TailingConnection.easyConnQianjiangCaptureReply(config)
 
         val fields = java.nio.ByteBuffer.wrap(reply).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         assertEquals(2, fields.int)

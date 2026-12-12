@@ -130,7 +130,7 @@ class BmsMeterProtocolTest {
         assertArrayEquals(hex("030000000004200201"), ShouquConnection.pushMediaReply(shouqu.array()))
         val pxc = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
         pxc.putShort(1025).putShort(515).putInt(24).putInt(0).put(29, 1)
-        assertArrayEquals(hex("020000000004000201"), TailingConnection.easyConnCaptureReply(pxc.array()))
+        assertArrayEquals(hex("020000000004040201"), TailingConnection.easyConnCaptureReply(pxc.array()))
         val annexB = hex("000000016701000000016502")
         val media = Kove450RRConnection.hardVideoPacket(annexB, 1)
         assertArrayEquals(hex("AABBCC00000000001000000001000000") + annexB, media)
