@@ -43,6 +43,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     ZONTES_368G("升仕 368G（实验）", StreamProfile.easyConn(1280, 720, 30, 3500000)),
     ZONTES_703RR("升仕 703RR（实验）", StreamProfile.easyConn(1280, 720, 30, 3500000)),
     QJ_SRT550("钱江 SRT550（实验）", StreamProfile.easyConn(1280, 720, 30, 3500000)),
+    QJ_SAISAI450_5("钱江 赛450 5寸（实验）", StreamProfile.easyConnQianjiang(800, 400, 30, 3500000)),
     KOVE_450RR_HP("凯越 450RR 高性能版（实验）", StreamProfile.easyConn(800, 480, 30, 3500000));
 
     val isInstrument get() = profile != null
@@ -71,6 +72,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         ZONGSHEN_RT150E -> name?.startsWith("ZS_", ignoreCase = true) == true
         CFMOTO_5, CFMOTO_62, CFMOTO_700MT, CFMOTO_800MT, CFMOTO_675SRR, CFMOTO_500SR ->
             name?.matches(Regex("(?i)(?:DIRECT-)?CFMOTO[-_][A-Za-z0-9-]+")) == true
+        QJ_SAISAI450_5 -> DeviceCatalog.qianjiangCandidate(name)
         BENELLI_TRK, VOGE_DS800X, VOGE_SR150C, ZONTES_368E, ZONTES_368G, ZONTES_703RR, QJ_SRT550, KOVE_450RR_HP -> false
         BROWSER -> false
         else -> DeviceCatalog.ninebotCandidate(name)
@@ -101,8 +103,19 @@ internal class VideoPreview {
         frameObserver?.run()
     }
 
+    /** Diagnostics: CarLife arrival and bitmap-ready time of the current picture (elapsedRealtimeNanos, 0 = unknown). */
+    private var pictureSourceNs = 0L
+    private var pictureReadyNs = 0L
+
+    @Synchronized
+    fun update(frame: Bitmap, sourceNs: Long) {
+        update(frame)
+        pictureSourceNs = sourceNs
+    }
+
     @Synchronized
     fun update(frame: Bitmap) {
+        pictureSourceNs = 0L
         val previous = bitmap
         val target = if (previous?.width == frame.width && previous.height == frame.height) {
             previous
@@ -111,6 +124,7 @@ internal class VideoPreview {
             Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888).also { bitmap = it }
         }
         Canvas(target).drawBitmap(frame, 0f, 0f, paint)
+        pictureReadyNs = android.os.SystemClock.elapsedRealtimeNanos()
         serial++
         frameObserver?.run()
     }
@@ -176,9 +190,22 @@ internal class VideoPreview {
                 drawn = serial
                 fresh = true
                 updates++
+                drawnSourceNs = pictureSourceNs
+                drawnReadyNs = pictureReadyNs
+                val leftBar = area.left.toInt()
+                val rightBar = canvas.width - area.right.toInt()
+                layoutText = "来源 ${picture.width}×${picture.height} → 编码画布 ${canvas.width}×${canvas.height}，" +
+                    "有效画面 ${area.width().toInt()}×${area.height().toInt()}，黑边 左$leftBar/右$rightBar/上${area.top.toInt()}/下${canvas.height - area.bottom.toInt()}"
             }
             true
         }
+
+        private var drawnSourceNs = 0L
+        private var drawnReadyNs = 0L
+        @Volatile private var layoutText = ""
+        override fun captureStartedNs(): Long = drawnSourceNs
+        override fun readyNs(): Long = drawnReadyNs
+        override fun layout(): String = layoutText
 
         override fun hasFreshFrame(): Boolean = synchronized(this@VideoPreview) {
             bitmap != null && (drawn != serial || fresh)

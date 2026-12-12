@@ -17,6 +17,14 @@ public final class MirrorSession {
         void stats(String message);
         void finished();
         default void finished(String reason) { finished(); }
+
+        /** 步骤与结果分开写，界面显示成「步骤：结果」。 */
+        default void step(String step, String result) { log("▸ " + step + "：" + result); }
+        default void ok(String step, String result) { log("✔ " + step + "：" + result); }
+        default void warn(String step, String result) { log("⚠ " + step + "：" + result); }
+        /** 失败时打印异常类型、消息、原因链与关键栈帧，而不是只给 getMessage()。 */
+        default void fail(String step, Throwable error) { log("✖ " + step + "：" + Errors.text(error)); }
+        default void fail(String step, String detail) { log("✖ " + step + "：" + detail); }
     }
     public interface FrameSource {
         boolean draw(Canvas canvas, Paint paint, int frame);
@@ -27,6 +35,8 @@ public final class MirrorSession {
         default boolean hasFreshFrame() { return true; }
         default void submitted() {}
         default long maxReadyGapNs() { return 0; }
+        /** Diagnostics: how the source picture is placed in the encoder canvas (empty = unknown). */
+        default String layout() { return ""; }
         default boolean observeFrames(Runnable listener) { return false; }
         default void close() {}
     }
@@ -98,7 +108,8 @@ public final class MirrorSession {
         try {
             if(stopped)return;
             boolean self=route==null;
-            int width=profile.width(),height=profile.height();
+            boolean qianjiang=profile.qianjiang();
+            int width=profile.width(),height=profile.height(),bitrate=profile.bitrate();
             if(sq!=null) {
                 listener.stats("正在协商首驱 SQ H.264…");
                 height=sq.start();
@@ -110,7 +121,9 @@ public final class MirrorSession {
             } else if(pxc!=null) {
                 pxc.start();
                 width=pxc.mediaWidth();height=pxc.mediaHeight();
-                listener.stats((profile.easyConn()?"EasyConn":"极核")+" 仪表已协商 "+width+"×"+height+"，等待画面");
+                // 钱江：码率与官方一致，取仪表 0x10 下发的值（0 时已在连接层回落 3 Mbps）。
+                if(qianjiang && pxc.mediaBitrate()>0) bitrate=pxc.mediaBitrate();
+                listener.stats((profile.easyConn()?"EasyConn":"极核")+" 仪表已协商 "+width+"×"+height+"，"+bitrate/1000+"kbps，等待画面");
             }
             else if(!self) {
                 video=socket(5012);control=socket(5013);
@@ -120,15 +133,20 @@ public final class MirrorSession {
             if(capture!=null)saved=new FileOutputStream(capture);
             MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            format.setInteger(MediaFormat.KEY_BIT_RATE,profile.bitrate());format.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
+            format.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);format.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
+            // 钱江对齐官方：GOP 3 秒；其余机型保持 1 秒。
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,qianjiang?QianjiangEncoder.I_FRAME_INTERVAL_SECONDS:1);
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             format.setInteger(MediaFormat.KEY_LATENCY,1); // Encoder hint; actual support is device dependent.
             if(Build.VERSION.SDK_INT>=29)format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
-            format.setInteger(MediaFormat.KEY_PROFILE, kove==null
-                ? MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline : MediaCodecInfo.CodecProfileLevel.AVCProfileMain);
-            int level=StreamProfile.avcLevel(width,height,profile.fps());
-            format.setInteger(MediaFormat.KEY_LEVEL,level==30?MediaCodecInfo.CodecProfileLevel.AVCLevel3:level==31?MediaCodecInfo.CodecProfileLevel.AVCLevel31:MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            // 钱江对齐官方：不显式设置 profile/level，由编码器给出默认值（实测 High / Level 3.0）。
+            boolean explicitProfile=!qianjiang || QianjiangEncoder.SETS_EXPLICIT_PROFILE;
+            if(explicitProfile) {
+                format.setInteger(MediaFormat.KEY_PROFILE, kove==null
+                    ? MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline : MediaCodecInfo.CodecProfileLevel.AVCProfileMain);
+                int level=StreamProfile.avcLevel(width,height,profile.fps());
+                format.setInteger(MediaFormat.KEY_LEVEL,level==30?MediaCodecInfo.CodecProfileLevel.AVCLevel3:level==31?MediaCodecInfo.CodecProfileLevel.AVCLevel31:MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            }
             String name=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
             try {
                 if(name==null)throw new IllegalStateException("没有Surface H.264编码器");
@@ -145,7 +163,8 @@ public final class MirrorSession {
                 codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();
             }
             if(Build.VERSION.SDK_INT>=29)listener.log("编码器能力：硬件加速="+codec.getCodecInfo().isHardwareAccelerated()+"，纯软件="+codec.getCodecInfo().isSoftwareOnly());
-            listener.log("编码器 "+name+"，"+width+"×"+height+(kove==null?" Baseline / ":" Main / ")+profile.fps()+"fps / "+profile.bitrate()/1000+"kbps；约每0.5秒请求关键帧");
+            listener.log("编码器 "+name+"，"+width+"×"+height+(qianjiang?"（Profile 由编码器默认）/ ":kove==null?" Baseline / ":" Main / ")+profile.fps()+"fps / "+bitrate/1000+"kbps；"+
+                (qianjiang?"i-frame "+QianjiangEncoder.I_FRAME_INTERVAL_SECONDS+" 秒":"约每0.5秒请求关键帧"));
             bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int[] rgb=gpu==null?new int[width*height]:null;
@@ -182,9 +201,15 @@ public final class MirrorSession {
             byte[] csd=new byte[0];ByteArrayOutputStream partial=new ByteArrayOutputStream();
             long partialPts=-1;boolean partialKey=false;int submitted=0;
             long began=SystemClock.elapsedRealtime(),nextFrame=began,nextBeat=began+1000,nextSync=began+500,nextStats=began+1000,firstPts=-1,lastSubmittedAt=-1;
+            // 钱江对齐官方：不主动请求同步帧，关键帧只由 i-frame-interval 决定。
+            boolean periodicSync=!qianjiang || QianjiangEncoder.REQUESTS_PERIODIC_SYNC;
             Map<Integer,Long> probes=new LinkedHashMap<>();
             long lastStatsAt=began,lastSourceFrames=0,lastEncodedFrames=0,sourceFrames=0;
-            record Pending(long captured,long ready,long drawStarted,long queued,boolean fresh) {}
+            long nextVideoReport=began+5000,lastVideoReportAt=began,lastVideoSource=0,lastVideoFrames=0;
+            record Pending(long captured,long ready,long drawStarted,long queued,boolean fresh,long carlife) {}
+            // 诊断（每 5 秒一行）：新画面从 CarLife 到达到交给仪表发送队列的各段耗时。
+            LatencyStats latSource=new LatencyStats(),latWaitDraw=new LatencyStats(),latCodec=new LatencyStats(),latPhone=new LatencyStats();
+            String lastLayout="";
             Map<Long,Pending> inFlight=new HashMap<>();
             long conversionNs=0,conversionCount=0,codecNs=0,codecCount=0;
             long sourceNs=0,busNs=0,phoneNs=0,phoneMaxNs=0,freshCount=0,sendNs=0,sendMaxNs=0,sendCount=0;
@@ -194,7 +219,7 @@ public final class MirrorSession {
                 if(kove!=null) kove.tick(now);
                 if(sq!=null) sq.checkHealth();
                 if((kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 && FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,source.hasFreshFrame(),profile.fps())) {
-                    if(now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+500;}
+                    if(periodicSync && now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+500;}
                     long drawStartedNs=SystemClock.elapsedRealtimeNanos();
                     int input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
                     if(input>=0) {
@@ -211,7 +236,7 @@ public final class MirrorSession {
                         conversionNs+=queuedNs-drawStartedNs;conversionCount++;
                         inputMaxNs=Math.max(inputMaxNs,queuedNs-drawStartedNs);
                         long captured=source.captureStartedNs(),ready=source.readyNs();
-                        inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame()));submitted++;
+                        inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame(),captured));submitted++;
                         source.submitted();lastSubmittedAt=now;
                         nextFrame=FramePacing.nextDeadline(now,nextFrame,profile.fps());
                     }
@@ -253,7 +278,8 @@ public final class MirrorSession {
                         packets[0]++;
                         bytes[0]+=data.length;
                     } else if(pxc!=null) {
-                        pxc.sendAvc(data);
+                        // 只有“新画面”带上 CarLife 到达时刻，用于测量到仪表取走为止的手机端总延迟。
+                        pxc.sendAvc(data,Avc.hasNal(data,5),pending!=null && pending.fresh()?pending.carlife():0);
                         packets[0]++;
                         bytes[0]+=data.length;
                     } else protocol.sendFrame(data,timestamp,key,repeatKey,p->{
@@ -266,12 +292,33 @@ public final class MirrorSession {
                     lastOutputNs=sentNs;maxFrameBytes=Math.max(maxFrameBytes,data.length);if(key)keyCount++;
                     sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
                     if(pending!=null && pending.fresh()) {
+                        if(pending.carlife()>0) {
+                            latSource.add((pending.ready()-pending.carlife())/1_000_000);
+                            latPhone.add((sentNs-pending.carlife())/1_000_000);
+                        }
+                        latWaitDraw.add((pending.drawStarted()-pending.ready())/1_000_000);
+                        latCodec.add((sentNs-pending.queued())/1_000_000);
                         sourceNs+=Math.max(0,pending.ready()-pending.captured());
                         busNs+=Math.max(0,pending.drawStarted()-pending.ready());
                         long age=Math.max(0,sentNs-pending.captured());phoneNs+=age;phoneMaxNs=Math.max(phoneMaxNs,age);freshCount++;
                     }
                 }
                 now=SystemClock.elapsedRealtime();
+                // 拉帧队列积压溢出后只请求一次恢复关键帧（正常情况下仍只由 i-frame-interval 产生关键帧）。
+                if(pxc!=null && pxc.takeKeyFrameRequest()) {
+                    Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);
+                    listener.log("EasyConn 拉帧队列：积压超过 "+EasyConnFrameMailbox.MAX_PENDING_FRAMES+" 帧已整组丢弃，已请求编码器立即出关键帧");
+                }
+                if(pxc!=null && now>=nextVideoReport) {
+                    long span=Math.max(1,now-lastVideoReportAt);
+                    listener.log(String.format(Locale.US,"EasyConn 视频状态：来源 %.1f FPS，编码 %.1f FPS（目标 %d），%s",
+                        (sourceFrames-lastVideoSource)*1000.0/span,(frames-lastVideoFrames)*1000.0/span,profile.fps(),pxc.videoDiagnostics()));
+                    listener.log("EasyConn 延迟分解（近5秒新画面）：CarLife到达→位图就绪 "+latSource.drain()+"；位图→开始送编码 "+latWaitDraw.drain()
+                        +"；编码+入队 "+latCodec.drain()+"；CarLife到达→进入发送队列 "+latPhone.drain()+"；"+pxc.pullDiagnostics());
+                    String layout=source.layout();
+                    if(!layout.isEmpty() && !layout.equals(lastLayout)){lastLayout=layout;listener.log("EasyConn 画面布局："+layout);}
+                    lastVideoReportAt=now;lastVideoSource=sourceFrames;lastVideoFrames=frames;nextVideoReport=now+5000;
+                }
                 long fresh=source.freshFrames();sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh);
                 if(kcpRef!=null && video!=null) {
                     for(int n=0;n<16;n++) {
@@ -320,11 +367,14 @@ public final class MirrorSession {
             }
             listener.log((self?"SELF_TEST_OK":"发送结束")+"：来源更新 "+sourceFrames+" 帧，编码 "+frames+" 帧，封包 "+packets[0]+" 个"+(tcp?"（TCP）":"，RTCP 回应 "+replies+" 次")+
                 (capture==null?"":"，本机视频="+capture.getName()));
-        } catch(Exception e) {if(!stopped)listener.log("会话失败："+e.getClass().getSimpleName()+" / "+e.getMessage());}
+        } catch(Exception e) {if(!stopped)listener.log("会话失败："+exceptionChain(e));}
         finally {
             if(sq!=null){sq.close();shouqu=null;}
             if(kove!=null){kove.close();kove450RR=null;}
-            if(pxc!=null){pxc.finishMedia();pxc.close();tailing=null;}
+            if(pxc!=null){
+                listener.log("EasyConn 会话结束统计："+(stopped?"本端停止":"会话自行结束")+"；"+pxc.videoDiagnostics());
+                pxc.finishMedia();pxc.close();tailing=null;
+            }
             if(control!=null) {try {byte[] b=NinebotProtocol.bye();control.send(new DatagramPacket(b,b.length));}catch(Exception ignored){} control.close();control=null;}
             if(video!=null){video.close();video=null;}
             if(codec!=null){try{codec.stop();}catch(Exception ignored){}codec.release();}
@@ -334,6 +384,18 @@ public final class MirrorSession {
             listener.finished();
         }
     }
+    private static String exceptionChain(Throwable error) {
+        StringBuilder message=new StringBuilder();
+        java.util.IdentityHashMap<Throwable,Boolean> seen=new java.util.IdentityHashMap<>();
+        for(Throwable current=error;current!=null && !seen.containsKey(current);current=current.getCause()) {
+            seen.put(current,Boolean.TRUE);
+            if(message.length()>0) message.append(" ← cause: ");
+            message.append(current.getClass().getSimpleName());
+            if(current.getMessage()!=null && !current.getMessage().isBlank()) message.append(" / ").append(current.getMessage());
+        }
+        return message.toString();
+    }
+
     private static boolean isTransientJpegSocketError(Exception error) {
         if (error instanceof PortUnreachableException || error instanceof NoRouteToHostException) return true;
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {

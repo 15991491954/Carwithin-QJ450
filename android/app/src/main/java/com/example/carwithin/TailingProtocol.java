@@ -12,12 +12,12 @@ public final class TailingProtocol {
     public static Auxiliary readAuxiliary(InputStream in)throws IOException {
         ByteBuffer b=ByteBuffer.wrap(exact(in,8)).order(ByteOrder.LITTLE_ENDIAN);
         int command=b.getShort()&65535,size=b.getShort()&65535,token=b.getInt();
-        if(size>8192)throw new IOException("台铃配套帧超出支持长度");
+        if(size>8192)throw new IOException("仪表配套帧超出支持长度");
         return new Auxiliary(command,token,exact(in,size));
     }
     public static byte[] auxiliary(int command,int token,byte[] payload) {
         int size=payload==null?0:payload.length;
-        if(size>8192)throw new IllegalArgumentException("配套帧过长");
+        if(size>8192)throw new IllegalArgumentException("仪表配套帧过长");
         ByteBuffer b=ByteBuffer.allocate(8+size).order(ByteOrder.LITTLE_ENDIAN).putShort((short)command).putShort((short)size).putInt(token);
         if(size>0)b.put(payload);return b.array();
     }
@@ -42,7 +42,7 @@ public final class TailingProtocol {
     }
     public static byte[] exact(InputStream in,int size)throws IOException {
         byte[] b=new byte[size];int offset=0;
-        while(offset<size){int n=in.read(b,offset,size-offset);if(n<0)throw new EOFException("台铃连接已关闭");offset+=n;}
+        while(offset<size){int n=in.read(b,offset,size-offset);if(n<0)throw new EOFException("仪表 TCP 连接已关闭");offset+=n;}
         return b;
     }
     public static void writeJpeg(OutputStream out,byte[] jpeg)throws IOException {
@@ -52,9 +52,9 @@ public final class TailingProtocol {
     }
     public static boolean feedback(byte[] b){return b.length==8&&ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getLong()==0x72;}
     public static int auxiliarySize(byte[] head)throws IOException {
-        if(head.length!=8)throw new IOException("台铃配套通道头部长度不符");
+        if(head.length!=8)throw new IOException("仪表配套通道头部长度不符");
         ByteBuffer h=ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN);int packed=h.getInt(),reserved=h.getInt(),size=packed>>>16;
-        if((packed&65535)!=16||reserved!=0||size<32||size>4096)throw new IOException("台铃配套通道头部与协议不符");
+        if((packed&65535)!=16||reserved!=0||size<32||size>4096)throw new IOException("仪表配套通道头部与协议不符");
         return size;
     }
 }

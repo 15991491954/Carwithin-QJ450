@@ -8,7 +8,7 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public enum Scale { FIT, CROP, STRETCH }
     /** DIRECT sends the private RTP straight to UDP 5012 (five-inch / 4.3-inch). KCP wraps it in
      *  the ikcp conv=3 reliable layer the seven-inch meter requires on the same port. */
-    public enum Transport { DIRECT, KCP, TAILING_TCP, ZEEHO_TCP, YUNMO_TCP, KOVE_450RR_TCP, SHOUQU_JPEG_TCP, SHOUQU_SQ_TCP, ZEEHO_SE_PLUS_TCP, ZEEHO_AE2_TCP, KOVE_800X_EY_TCP, EASYCONN_TCP, NS150LA_TCP, NS150GX_TCP, NS125LA_TCP, RT150E_TCP }
+    public enum Transport { DIRECT, KCP, TAILING_TCP, ZEEHO_TCP, YUNMO_TCP, KOVE_450RR_TCP, SHOUQU_JPEG_TCP, SHOUQU_SQ_TCP, ZEEHO_SE_PLUS_TCP, ZEEHO_AE2_TCP, KOVE_800X_EY_TCP, EASYCONN_TCP, NS150LA_TCP, NS150GX_TCP, NS125LA_TCP, RT150E_TCP, EASYCONN_QJ_TCP }
     public StreamProfile(int width,int height,int fps,int bitrate,int rotation,Scale scale) {
         this(width,height,fps,bitrate,rotation,scale,Codec.H264,80,Transport.DIRECT);
     }
@@ -47,11 +47,18 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int rot
     public static StreamProfile easyConn(int width,int height,int fps,int bitrate,Transport variant) {
         return new StreamProfile(width,height,fps,bitrate,0,Scale.FIT,Codec.H264,80,variant);
     }
+    /** 钱江 5 寸（qj5inch-*）：沿用 EasyConn/PXC，额外允许探测失败后等待仪表回连。 */
+    public static StreamProfile easyConnQianjiang(int width,int height,int fps,int bitrate) {
+        return new StreamProfile(width,height,fps,bitrate,0,Scale.FIT,Codec.H264,80,Transport.EASYCONN_QJ_TCP);
+    }
     boolean hondaWake(){return transport==Transport.NS150LA_TCP || transport==Transport.NS150GX_TCP;}
     boolean hondaTft(){return transport==Transport.NS125LA_TCP || transport==Transport.RT150E_TCP;}
-    boolean easyConn(){return transport==Transport.EASYCONN_TCP || hondaWake() || hondaTft();}
+    boolean easyConn(){return transport==Transport.EASYCONN_TCP || transport==Transport.EASYCONN_QJ_TCP || hondaWake() || hondaTft();}
+    /** 钱江仪表在 10930 探测失败时仍可能主动回连，不能立即判失败。 */
+    boolean qianjiang(){return transport==Transport.EASYCONN_QJ_TCP;}
     String pxcPackage(String fallback) {
         return transport==Transport.RT150E_TCP ? "net.easyconn.carman.easyride" :
+            transport==Transport.EASYCONN_QJ_TCP ? "com.qianjiang.ranyoumotorcycle" :
             hondaWake() || hondaTft() ? "com.sundirohonda.app" : fallback;
     }
     public static StreamProfile kove625x(){return yunmo(640,480);}

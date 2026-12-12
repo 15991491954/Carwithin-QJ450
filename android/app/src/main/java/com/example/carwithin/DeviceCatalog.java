@@ -19,4 +19,8 @@ public final class DeviceCatalog {
     public static boolean tailingCandidate(String name) {
         return name!=null && name.matches("TL-DASH-[A-Fa-f0-9]{6}");
     }
+    /** 钱江原厂仪表：二维码 name/ssid 形如 qj5inch-cafc。 */
+    public static boolean qianjiangCandidate(String name) {
+        return name != null && name.matches("(?i)qj\\d+inch[-_][A-Za-z0-9]{2,12}");
+    }
 }

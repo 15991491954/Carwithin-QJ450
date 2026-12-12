@@ -126,7 +126,7 @@ private val instrumentBrands = listOf(
     "贝纳利" to listOf(InstrumentModel.BENELLI_TRK),
     "无极" to listOf(InstrumentModel.VOGE_DS800X, InstrumentModel.VOGE_SR150C),
     "升仕" to listOf(InstrumentModel.ZONTES_368E, InstrumentModel.ZONTES_368G, InstrumentModel.ZONTES_703RR),
-    "钱江" to listOf(InstrumentModel.QJ_SRT550),
+    "钱江" to listOf(InstrumentModel.QJ_SAISAI450_5, InstrumentModel.QJ_SRT550),
     "首驱" to listOf(InstrumentModel.SHOUQU_43, InstrumentModel.SHOUQU_FIVE, InstrumentModel.SHOUQU_FIVE_JPEG, InstrumentModel.SHOUQU_62),
     "凯越" to listOf(InstrumentModel.KOVE_625X, InstrumentModel.KOVE_450RR_MAN_ISLAND_2, InstrumentModel.KOVE_800X_HARD, InstrumentModel.KOVE_450RR_HP),
     "摩托莫里尼" to listOf(InstrumentModel.MORINI_XCAPE_1200),
@@ -213,6 +213,7 @@ class MainActivity : ComponentActivity() {
     private val hostPreferences by lazy { getPreferences(MODE_PRIVATE) }
     private var preferredHost by mutableStateOf<LocalCarLifeHost?>(null)
     private var installedHosts by mutableStateOf(emptyList<LocalCarLifeHost>())
+    private var backgroundActivityUnrestricted by mutableStateOf(false)
     private val selectedHost: LocalCarLifeHost?
         get() = LocalCarLifeHost.resolve(preferredHost, installedHosts)
 
@@ -221,6 +222,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val savedHost = hostPreferences.getString("carlife_host", null)
         preferredHost = LocalCarLifeHost.entries.firstOrNull { it.name == savedHost }
+        refreshBackgroundActivityStatus()
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { CarWithinTheme { Interface() } }
     }
@@ -229,6 +231,12 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumed = true
         installedHosts = LocalCarLifeHost.installed(this)
+        refreshBackgroundActivityStatus()
+    }
+
+    private fun refreshBackgroundActivityStatus() {
+        backgroundActivityUnrestricted = getSystemService(android.os.PowerManager::class.java)
+            .isIgnoringBatteryOptimizations(packageName)
     }
 
     override fun onPause() {
@@ -512,6 +520,18 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         Rule()
+                                        val backgroundUnrestricted = backgroundActivityUnrestricted
+                                        Setting(Icons.Outlined.CheckCircle,
+                                            if (backgroundUnrestricted) Green else Orange,
+                                            "后台运行限制", backgroundActivityStatusLabel(backgroundUnrestricted),
+                                            external = !backgroundUnrestricted) {
+                                            open("package:$packageName", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                        }
+                                        Text("如果系统限制 CarWithin 后台活动，CarLife 画面和仪表更新可能暂停。点击可打开应用设置；建议允许后台运行并设为电池不优化。此设置不能保证锁屏后持续投屏。",
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Rule()
                                         var expanded by remember { mutableStateOf(false) }
                                         Box {
                                             Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "画面", "${state.fps} FPS",
@@ -603,10 +623,60 @@ class MainActivity : ComponentActivity() {
                                             service?.startCarLife()
                                         }
                                     }
-                                    Group("连接日志") {
-                                        if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
-                                        else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                                            style = MaterialTheme.typography.bodySmall) }
+                                    Group("运行日志") {
+                                        val logs = state.logs
+                                        Text(
+                                            "共 ${logs.size} 条，按时间先后排列；每天一个文件，保留 7 天。\n目录：files/diagnostics/",
+                                            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        val context = androidx.compose.ui.platform.LocalContext.current
+                                        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Button(
+                                                onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(logs.joinToString("\n"))) },
+                                                enabled = logs.isNotEmpty(),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) { Text("复制全部", style = MaterialTheme.typography.bodySmall) }
+                                            Button(
+                                                onClick = {
+                                                    Thread {
+                                                        try {
+                                                            val file = service?.exportLogs() ?: return@Thread
+                                                            LogExport.share(context, file)
+                                                        } catch (error: Exception) {
+                                                            android.widget.Toast.makeText(context, "导出失败：" + Errors.text(error), android.widget.Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }.start()
+                                                },
+                                                enabled = service != null,
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) { Text("导出日志", style = MaterialTheme.typography.bodySmall) }
+                                            Button(
+                                                onClick = { service?.clearLogs() },
+                                                enabled = logs.isNotEmpty(),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) { Text("清空", style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                        if (logs.isEmpty()) {
+                                            Text("暂无日志", Modifier.padding(16.dp))
+                                        } else {
+                                            Column(
+                                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                logs.forEach { line ->
+                                                    Text(
+                                                        line,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 Page.COFFEE, Page.THANKS -> Unit

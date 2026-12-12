@@ -5,8 +5,11 @@ import android.graphics.Bitmap;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import com.example.carwithin.BitmapFrameRateGate;
+import com.example.carwithin.DecoderRecoveryGate;
 
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * CarLife 车机侧收到的是标准 Annex-B H.264 字节流（首帧前带 SPS/PPS）。
@@ -26,17 +29,24 @@ public final class H264Decoder {
         /** 解好的一帧（ARGB_8888）。注意：Bitmap 会被复用，绘制方必须立即拷贝或同步绘制。 */
         void onBitmap(Bitmap bitmap);
 
+        /** Same as {@link #onBitmap(Bitmap)} plus the input pts of the frame (caller-defined clock, µs). */
+        default void onBitmap(Bitmap bitmap, long ptsUs) {
+            onBitmap(bitmap);
+        }
+
         void onDecoderError(String message);
     }
 
     private static final int COLOR_FormatYUV420Flexible = 0x7F420888;
 
     private final Listener listener;
+    /** Serializes codec/feed state with session release and bitmap timing snapshots. */
+    private final Object codecLock = new Object();
 
     private MediaCodec codec;
     private MediaCodec.BufferInfo bufferInfo;
-    private boolean started;
-    private boolean released;
+    private volatile boolean started;
+    private volatile boolean released;
     private int width;
     private int height;
 
@@ -45,11 +55,69 @@ public final class H264Decoder {
 
     private int[] argb;
     private Bitmap bitmap;
-    private long frameIndex;
+    private volatile long frameIndex;
     private int lastLuma = -1;
+    /** Diagnostics: frames handed to the codec and wall time (elapsedRealtime) of the last decoded frame. */
+    private volatile long queuedFrames;
+    private volatile long lastOutputAtMs;
 
-    public H264Decoder(Listener listener) {
+    /** Diagnostics windows: frame arrival (pts) → decoded output, and YUV→ARGB conversion time. */
+    private final com.example.carwithin.LatencyStats decodeLatency = new com.example.carwithin.LatencyStats();
+    private final com.example.carwithin.LatencyStats convertTime = new com.example.carwithin.LatencyStats();
+    private final com.example.carwithin.LatencyStats inputWait = new com.example.carwithin.LatencyStats();
+    private volatile int inputStarvationRecoveries;
+    private final AtomicLong suppressedBitmaps = new AtomicLong();
+    private volatile boolean resetForKeyFrame;
+    private final DecoderRecoveryGate recoveryGate = new DecoderRecoveryGate();
+    private final BitmapFrameRateGate bitmapFrameRateGate;
+
+    /** One diagnostic window (resets): decoder latency, conversion time, and bitmap-frame gate counters. */
+    public String drainTimings() {
+        String result = "到达→解出 " + decodeLatency.drain() + "，YUV→位图 " + convertTime.drain()
+            + "，位图闸门跳过 " + suppressedBitmaps.getAndSet(0) + " 帧，输入等待 " + inputWait.drain()
+            + "，输入饥饿恢复 " + inputStarvationRecoveries + " 次，关键帧等待期间跳过 " + recoveryGate.skippedFrames()
+            + " 帧，等待关键帧恢复=" + resetForKeyFrame;
+        return result;
+    }
+
+    public long getQueuedFrames() {
+        return queuedFrames;
+    }
+
+    public long getDecodedFrames() {
+        return frameIndex;
+    }
+
+    public long getLastOutputAtMs() {
+        return lastOutputAtMs;
+    }
+
+    public int getInputStarvationRecoveries() { return inputStarvationRecoveries; }
+    public long getSkippedFramesWaitingForKey() { return recoveryGate.skippedFrames(); }
+    public boolean isWaitingForKeyFrame() { return recoveryGate.isWaitingForKeyFrame(); }
+
+    static boolean containsIdrForRecovery(byte[] data, int offset, int length) {
+        if (data == null || offset < 0 || length < 0 || offset > data.length - length) return false;
+        int end = offset + length;
+        for (int i = offset; i + 3 < end; i++) {
+            int nal = -1;
+            if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) nal = i + 3;
+            else if (i + 4 < end && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) nal = i + 4;
+            if (nal >= 0 && nal < end && (data[nal] & 0x1F) == 5) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasIdr(byte[] data, int offset, int length) {
+        return containsIdrForRecovery(data, offset, length);
+    }
+
+    public H264Decoder(Listener listener) { this(listener, 30); }
+
+    /** maxBitmapFps bounds CPU YUV→ARGB conversion, independently of compressed H.264 input cadence. */
+    public H264Decoder(Listener listener, int maxBitmapFps) {
         this.listener = listener;
+        this.bitmapFrameRateGate = new BitmapFrameRateGate(maxBitmapFps);
     }
 
     public boolean isStarted() {
@@ -70,19 +138,26 @@ public final class H264Decoder {
 
     /** 送一帧（access unit）进来解码。 */
     public void feed(byte[] data, int offset, int length, long ptsUs, int fallbackWidth, int fallbackHeight) {
+        synchronized (codecLock) {
+            feedLocked(data, offset, length, ptsUs, fallbackWidth, fallbackHeight);
+        }
+    }
+
+    private void feedLocked(byte[] data, int offset, int length, long ptsUs, int fallbackWidth, int fallbackHeight) {
         if (released || data == null || length <= 0) {
             return;
         }
         try {
-            if (!started) {
-                if (!scanConfig(data, offset, length)) {
-                    return; // 还没拿到 SPS/PPS：先丢帧
-                }
-                if (!startDecoder(fallbackWidth, fallbackHeight)) {
-                    return;
-                }
+            boolean keyFrame = hasIdr(data, offset, length);
+            if (resetForKeyFrame && !keyFrame) {
+                recoveryGate.shouldQueue(false);
+                return;
             }
-            queue(data, offset, length, ptsUs);
+            if (!recoveryGate.shouldQueue(keyFrame)) return;
+            if (resetForKeyFrame && keyFrame) resetForKeyFrame = false;
+            if (!started && !scanConfig(data, offset, length)) return;
+            if (!started && !startDecoder(fallbackWidth, fallbackHeight)) return;
+            if (!queue(data, offset, length, ptsUs, keyFrame)) return;
             drain();
         } catch (Throwable t) {
             listener.onDecoderError("解码异常：" + t);
@@ -158,15 +233,23 @@ public final class H264Decoder {
 
     // ------------------------------------------------------------ 解码
 
-    private void queue(byte[] data, int off, int len, long ptsUs) {
-        int index = codec.dequeueInputBuffer(8000);
+    private boolean queue(byte[] data, int off, int len, long ptsUs, boolean keyFrame) {
+        int index = codec.dequeueInputBuffer(1000);
         if (index < 0) {
+            long waitStarted = android.os.SystemClock.elapsedRealtimeNanos();
             drain();
-            index = codec.dequeueInputBuffer(40000);
+            index = codec.dequeueInputBuffer(4000);
+            inputWait.addElapsed(waitStarted, android.os.SystemClock.elapsedRealtimeNanos());
         }
         if (index < 0) {
-            throw new IllegalStateException("解码器输入缓冲区超时");
+            recoveryGate.onInputStarved();
+            inputStarvationRecoveries++;
+            resetForKeyFrame = true;
+            resetCodecAfterInputStarvation();
+            return false;
         }
+        if (resetForKeyFrame && !keyFrame) return false;
+        if (resetForKeyFrame && keyFrame) resetForKeyFrame = false;
         ByteBuffer in = codec.getInputBuffer(index);
         if (in == null || in.capacity() < len) {
             throw new IllegalStateException("CarLife 视频帧大于解码器输入缓冲区");
@@ -174,12 +257,27 @@ public final class H264Decoder {
         in.clear();
         in.put(data, off, len);
         codec.queueInputBuffer(index, 0, len, ptsUs, 0);
+        queuedFrames++;
+        recoveryGate.onQueued(hasIdr(data, off, len));
+        return true;
+    }
+
+    /** Discard all queued decode references; configure a fresh decoder at the next IDR. */
+    private void resetCodecAfterInputStarvation() {
+        MediaCodec stale = codec;
+        codec = null;
+        bufferInfo = null;
+        started = false;
+        if (stale != null) {
+            try { stale.stop(); } catch (Throwable ignored) {}
+            try { stale.release(); } catch (Throwable ignored) {}
+        }
     }
 
     private void drain() {
         while (true) {
-            int out = codec.dequeueOutputBuffer(bufferInfo, 0);
-            if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            int output = codec.dequeueOutputBuffer(bufferInfo, 0);
+            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 MediaFormat f = codec.getOutputFormat();
                 width = f.getInteger(MediaFormat.KEY_WIDTH);
                 height = f.getInteger(MediaFormat.KEY_HEIGHT);
@@ -191,20 +289,31 @@ public final class H264Decoder {
                         + " color-format=" + f.getInteger(MediaFormat.KEY_COLOR_FORMAT));
                 continue;
             }
-            if (out < 0) {
+            if (output < 0) {
                 return;
             }
             if (bufferInfo.size > 0) {
-                render(out);
+                long ptsUs = bufferInfo.presentationTimeUs;
+                long outNs = android.os.SystemClock.elapsedRealtimeNanos();
+                // pts 由调用方填入帧到达时刻（elapsedRealtime µs），差值即“到达→解出”耗时。
+                decodeLatency.add((outNs / 1000 - ptsUs) / 1000);
+                if (bitmapFrameRateGate.shouldRender(ptsUs)) {
+                    render(output, ptsUs);
+                    bitmapFrameRateGate.rendered(ptsUs);
+                } else {
+                    suppressedBitmaps.incrementAndGet();
+                }
+                convertTime.add((android.os.SystemClock.elapsedRealtimeNanos() - outNs) / 1_000_000);
                 frameIndex++;
+                lastOutputAtMs = android.os.SystemClock.elapsedRealtime();
                 listener.onFrameRendered(frameIndex, lastLuma);
             }
-            codec.releaseOutputBuffer(out, false);
+            codec.releaseOutputBuffer(output, false);
         }
     }
 
     /** 把 YUV 输出转成 Bitmap（复用同一个 Bitmap，避免每帧分配）。 */
-    private void render(int index) {
+    private void render(int index, long ptsUs) {
         Image image = null;
         try {
             image = codec.getOutputImage(index);
@@ -250,7 +359,7 @@ public final class H264Decoder {
             }
             lastLuma = (int) (sumY / (long) (w * h));
             bitmap.setPixels(argb, 0, w, 0, 0, w, h);
-            listener.onBitmap(bitmap);
+            listener.onBitmap(bitmap, ptsUs);
         } finally {
             image.close();
         }
@@ -286,6 +395,12 @@ public final class H264Decoder {
     }
 
     public void release() {
+        synchronized (codecLock) {
+            releaseLocked();
+        }
+    }
+
+    private void releaseLocked() {
         released = true;
         if (bitmap != null) {
             bitmap.recycle();

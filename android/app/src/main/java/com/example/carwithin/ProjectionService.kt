@@ -11,6 +11,7 @@ import android.net.wifi.p2p.WifiP2pDevice
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
+import java.io.File
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -34,6 +35,20 @@ internal fun browserCanvasSize(width: Int, height: Int): Pair<Int, Int>? {
     val fittedWidth = (width * scale).toInt() and -2
     val fittedHeight = (height * scale).toInt() and -2
     return (fittedWidth to fittedHeight).takeIf { fittedWidth >= 320 && fittedHeight >= 320 }
+}
+
+/**
+ * CarLife canvas requested for an instrument output.
+ *
+ * Qianjiang 5-inch negotiates an 800×352 media canvas (every 0x10 since 2026-12-09). Requesting the
+ * same canvas from CarLife lets the map lay out for the wide screen (no FIT letterboxing) and maps
+ * pixels 1:1 into the instrument encoder. CarLife answers VIDEO_INIT_DONE with the size it really
+ * uses, so a host that ignores the request falls back to the previous scaled path. Other models keep
+ * 848×480 until verified on their own hardware.
+ */
+internal fun instrumentCarLifeCanvas(model: InstrumentModel): Pair<Int, Int> = when (model) {
+    InstrumentModel.QJ_SAISAI450_5 -> 800 to 352
+    else -> InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
 }
 
 internal data class ProjectionState(
@@ -185,8 +200,72 @@ class ProjectionService : Service() {
     private var pendingVehicleTarget: Target? = null
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
 
+    private val screenStateReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            val event = when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> "已熄灭"
+                Intent.ACTION_SCREEN_ON -> "已点亮"
+                Intent.ACTION_USER_PRESENT -> "已解锁"
+                else -> return
+            }
+            record(LogLevel.WARN, "屏幕状态：$event · ${sessionDiagnostics()}")
+        }
+    }
+
+    private var screenWakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiPerfLock: android.net.wifi.WifiManager.WifiLock? = null
+    private val sessionLocks: SessionLocks by lazy { createSessionLocks() }
+
+    private fun createSessionLocks(): SessionLocks {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        @Suppress("DEPRECATION")
+        val wake = power?.newWakeLock(
+            android.os.PowerManager.SCREEN_DIM_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "CarWithin:projection",
+        )?.apply { setReferenceCounted(false) }
+        val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            ?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "CarWithin:projection")
+            ?.apply { setReferenceCounted(false) }
+        screenWakeLock = wake
+        wifiPerfLock = wifi
+        return SessionLocks(
+            object : LockHandle {
+                override fun acquire() {
+                    wake?.acquire()
+                    record("会话锁定：屏幕保持常亮（与官方实现一致）")
+                }
+                override fun release() {
+                    if (wake?.isHeld == true) wake.release()
+                    record("会话解锁：已释放屏幕常亮")
+                }
+            },
+            object : LockHandle {
+                override fun acquire() {
+                    wifi?.acquire()
+                    record("会话锁定：Wi-Fi 高性能模式")
+                }
+                override fun release() {
+                    if (wifi?.isHeld == true) wifi.release()
+                    record("会话解锁：已释放 Wi-Fi 高性能模式")
+                }
+            },
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLog.attach(this)
+        val screenFilter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        // 12-08～12-11 的日志里从未出现过屏幕状态行，这里记录注册结果以排除监听未生效。
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenStateReceiver, screenFilter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(screenStateReceiver, screenFilter)
+        }.onSuccess { record("屏幕状态监听已注册 · " + PowerDiagnostics.snapshot(this)) }
+            .onFailure { record(LogLevel.ERROR, "屏幕状态监听注册失败：" + Errors.text(it)) }
 
         val savedName = settings.getString("model", null)
         val savedModel = if (savedName == "PHONE") InstrumentModel.BROWSER
@@ -401,9 +480,16 @@ class ProjectionService : Service() {
                 browserCanvasSize(width, height)
             }
         } else null
-        val session = CarLifeSession(state.value.fps, browserSize?.first ?: InstrumentOutput.WIDTH,
-            browserSize?.second ?: InstrumentOutput.HEIGHT,
-            state.value.model == InstrumentModel.BROWSER && state.value.browserSound, host, retryStarterRestart)
+        val model = state.value.model
+        val decoderBitmapFps = instrumentBitmapDecodeFps(model)
+        val canvas = browserSize ?: if (model.isInstrument) instrumentCarLifeCanvas(model)
+            else InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
+        if (model.isInstrument && canvas != (InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT)) {
+            record("CarLife 画布按仪表比例请求 ${canvas.first}×${canvas.second}（${model.name}；实际以手机 VIDEO_INIT_DONE 应答为准）")
+        }
+        val session = CarLifeSession(fps = state.value.fps, requestedWidth = canvas.first, requestedHeight = canvas.second,
+            wifiSound = state.value.model == InstrumentModel.BROWSER && state.value.browserSound, host = host,
+            retryStarterRestart = retryStarterRestart, instrumentDecodeFps = decoderBitmapFps)
         source = session
         session.attach(previewSurface)
         val hostLabel = host?.title ?: "车联组件"
@@ -509,10 +595,9 @@ class ProjectionService : Service() {
             },
             onLog = { message ->
                 main.post {
-                    if (output === session) {
-                        if (message.contains("失败")) failed = message
-                        record(message)
-                    }
+                    if (output === session && message.contains("失败")) failed = message
+                    // 会话停止后的收尾日志（结束统计、失败原因）也要写入，便于排查断开。
+                    record(message)
                 }
             },
             onFinished = { reason ->
@@ -528,6 +613,8 @@ class ProjectionService : Service() {
             },
         )
         output = session
+        sessionLocks.acquire()
+        record("仪表输出开始：${model.name} · ${sessionDiagnostics()}")
         if (!testPattern) source?.enableInstrument(true)
         mutableState.update { it.copy(
             outputRunning = true,
@@ -556,14 +643,117 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止") {
         val session = output ?: return
+        // 诊断：此前只写进界面状态，日志里看不到是谁、因为什么停止了仪表输出。
+        val caller = Throwable().stackTrace.drop(1).firstOrNull { it.methodName != "stopOutput\$default" }
+            ?.let { "${it.methodName}:${it.lineNumber}" } ?: "?"
+        record(LogLevel.WARN, "仪表输出停止：原因=$message，调用=$caller · ${sessionDiagnostics()}")
         output = null
         session.stop()
+        sessionLocks.release()
         source?.enableInstrument(browserUsesJpeg)
         mutableState.update { it.copy(outputRunning = false, testPattern = false, output = message) }
         releaseForegroundIfIdle()
     }
 
+    /** One line covering screen/power policy, session locks, instrument output and the CarLife source. */
+    private fun sessionDiagnostics(): String =
+        PowerDiagnostics.snapshot(this) + "，会话锁=" + sessionLocks.isHeld() +
+            "（亮屏锁=" + (screenWakeLock?.isHeld ?: "无") + "，Wi-Fi锁=" + (wifiPerfLock?.isHeld ?: "无") + "）" +
+            "，前台服务=" + foreground + "，仪表输出=" + (output != null) +
+            "，CarLife=" + (source?.diagnostics() ?: "未运行")
+
+    private var diagnosticsTicking = false
+    private var tickRealtime = 0L
+    private var tickUptime = 0L
+    private var tickCount = 0L
+    private val diagnosticsTick = object : Runnable {
+        override fun run() {
+            if (source == null && output == null) {
+                diagnosticsTicking = false
+                stopWatchdog()
+                return
+            }
+            val real = SystemClock.elapsedRealtime()
+            val up = SystemClock.uptimeMillis()
+            PowerDiagnostics.describeTick(real - tickRealtime, up - tickUptime, DIAG_TICK_MS)?.let {
+                record(LogLevel.WARN, "运行计时异常：$it · ${sessionDiagnostics()}")
+            }
+            tickRealtime = real
+            tickUptime = up
+            if (++tickCount % 2 == 0L) {
+                record("运行状态（每 10 秒）：${sessionDiagnostics()}，${PowerDiagnostics.processSnapshot(this@ProjectionService)}" +
+                    "，主线程最大延迟 ${mainLag.drain()}" + (source?.let { "；" + it.drainTimings() } ?: ""))
+            }
+            main.postDelayed(this, DIAG_TICK_MS)
+        }
+    }
+
+    /** Main-thread heartbeat lag (ms) per 10 s window; a stalled main thread delays UI and session control. */
+    private val mainLag = LatencyStats()
+    @Volatile private var mainBeatAt = 0L
+    private var mainBeatDue = 0L
+    private val mainBeat = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            if (mainBeatDue > 0) mainLag.add(now - mainBeatDue)
+            mainBeatAt = SystemClock.elapsedRealtime()
+            if (!diagnosticsTicking) return
+            mainBeatDue = now + WATCHDOG_MS
+            main.postAtTime(this, mainBeatDue)
+        }
+    }
+
+    @Volatile private var watchdog: Thread? = null
+
+    /**
+     * A separate thread that wakes every 500 ms. If it oversleeps by ≥ 1 s the whole process was not
+     * scheduled (vendor freezer) or the CPU slept; the 5 s main-thread tick cannot see ~3 s stalls.
+     */
+    private fun startWatchdog() {
+        if (watchdog != null) return
+        val thread = Thread({
+            var real = SystemClock.elapsedRealtime()
+            var up = SystemClock.uptimeMillis()
+            while (watchdog === Thread.currentThread()) {
+                try { Thread.sleep(WATCHDOG_MS) } catch (_: InterruptedException) { break }
+                val nowReal = SystemClock.elapsedRealtime()
+                val nowUp = SystemClock.uptimeMillis()
+                PowerDiagnostics.describeStall(nowReal - real, nowUp - up, WATCHDOG_MS)?.let { stall ->
+                    val mainAge = nowReal - mainBeatAt
+                    record(LogLevel.WARN, "看门狗：$stall；主线程上次心跳 $mainAge ms 前 · ${PowerDiagnostics.snapshot(this)}")
+                }
+                val mainAge = nowReal - mainBeatAt
+                if (mainBeatAt > 0 && mainAge >= 2000 && mainAge < 2000 + WATCHDOG_MS) {
+                    record(LogLevel.WARN, "看门狗：主线程已 $mainAge ms 无响应（后台线程正常，进程未被冻结）")
+                }
+                real = nowReal
+                up = nowUp
+            }
+        }, "CarWithin-watchdog").apply { isDaemon = true }
+        watchdog = thread
+        thread.start()
+    }
+
+    private fun stopWatchdog() {
+        val thread = watchdog ?: return
+        watchdog = null
+        thread.interrupt()
+    }
+
+    private fun startDiagnosticsTick() {
+        if (diagnosticsTicking) return
+        diagnosticsTicking = true
+        mainBeatDue = 0L
+        mainBeatAt = SystemClock.elapsedRealtime()
+        main.post(mainBeat)
+        startWatchdog()
+        tickRealtime = SystemClock.elapsedRealtime()
+        tickUptime = SystemClock.uptimeMillis()
+        main.postDelayed(diagnosticsTick, DIAG_TICK_MS)
+    }
+
     internal fun attachPreview(surface: Surface) {
+        record("手机预览 Surface 已连接（CarLife " + (if (source != null) "运行中" else "未运行") + "）")
         previewSurface = surface
         source?.let { session ->
             session.attach(surface)
@@ -659,6 +849,7 @@ class ProjectionService : Service() {
 
     internal fun detachPreview(surface: Surface) {
         if (previewSurface !== surface) return
+        record("手机预览 Surface 已分离（界面不可见；仪表输出=" + (output != null) + "）")
         previewSurface = null
         source?.attach(null)
     }
@@ -671,13 +862,26 @@ class ProjectionService : Service() {
         return session.link.touch(action, (x * width).toInt(), (y * height).toInt())
     }
 
-    internal fun record(message: String) {
+    internal fun record(message: String) = record(LogLevel.of(message), message)
+
+    internal fun record(level: LogLevel, message: String) {
         if (message.isBlank()) return
-        android.util.Log.i("CarWithin", message)
-        mutableState.update { it.copy(logs = (listOf(message) + it.logs).take(30)) }
+        android.util.Log.i("CarWithin", level.label + " " + message)
+        val snapshot = DiagnosticLog.record(level, message)
+        mutableState.update { it.copy(logs = snapshot) }
     }
 
+    internal fun exportLogs(): File = DiagnosticLog.export(this)
+
+    internal fun clearLogs() {
+        DiagnosticLog.clear()
+        mutableState.update { it.copy(logs = emptyList()) }
+    }
+
+    internal fun logFiles(): List<File> = DiagnosticLog.files()
+
     private fun keepRunning() {
+        startDiagnosticsTick()
         if (foreground) return
         startService(Intent(this, ProjectionService::class.java))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -705,6 +909,10 @@ class ProjectionService : Service() {
     override fun onDestroy() {
         main.removeCallbacks(stopBatteryDiscoveryTask)
         batteryHistory.stop()
+        runCatching { unregisterReceiver(screenStateReceiver) }
+        diagnosticsTicking = false
+        stopWatchdog()
+        sessionLocks.release()
         stopBrowser()
         xiaoha.stop()
         bms.stopScan()
@@ -724,7 +932,8 @@ class ProjectionService : Service() {
 
     private inner class CarLifeSession(fps: Int, requestedWidth: Int, requestedHeight: Int, wifiSound: Boolean,
                                        private val host: LocalCarLifeHost?,
-                                       private val retryStarterRestart: Boolean) : CarLifeLink.Callback, H264Decoder.Listener {
+                                       private val retryStarterRestart: Boolean,
+                                       private val instrumentDecodeFps: Int) : CarLifeLink.Callback, H264Decoder.Listener {
         val browserAudio = if (wifiSound) BrowserAudioFeed() else null
         private val mediaAudio = CarLifeAudio(browserAudio, navigation = false)
         private val navigationAudio = CarLifeAudio(null, navigation = true)
@@ -744,10 +953,16 @@ class ProjectionService : Service() {
         val link = CarLifeLink(this, requestedWidth, requestedHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private var instrumentDecoder: H264Decoder? = null
+        private var instrumentDecoderRecoveries = 0
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null
         private var pps: ByteArray? = null
-        private var received = 0L
+        private val requestedCanvas = requestedWidth to requestedHeight
+        /** CarLife inter-frame arrival gaps (diagnostics window drained by the 10 s status line). */
+        private val arrivalGap = LatencyStats()
+        @Volatile private var received = 0L
+        @Volatile private var lastFrameAt = 0L
+        @Volatile private var receiveFps = 0.0
         private var lastReceived = 0L
         private var lastRendered = 0L
         private var lastRequested = 0L
@@ -772,6 +987,12 @@ class ProjectionService : Service() {
             }
             this.width = width
             this.height = height
+            val (askedW, askedH) = requestedCanvas
+            val honoured = askedW == width && askedH == height
+            dispatch {
+                record(if (honoured) LogLevel.OK else LogLevel.WARN,
+                    "CarLife 画布：请求 ${askedW}×${askedH}，手机实际 ${width}×${height} @${fps}fps（" + (if (honoured) "已按请求" else "未按请求，仪表将按比例缩放") + "）")
+            }
             dispatch { mutableState.update { it.copy(width = width, height = height) } }
             onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面")
         }
@@ -782,6 +1003,21 @@ class ProjectionService : Service() {
             try {
                 val bytes = Avc.annexB(data)
                 lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
+                val arrived = SystemClock.elapsedRealtime()
+                val gap = if (lastFrameAt > 0) arrived - lastFrameAt else 0
+                if (gap >= 1000) {
+                    val total = received
+                    dispatch { record(LogLevel.WARN, "CarLife 画面中断 $gap ms 后恢复（此前已收 $total 帧）· ${PowerDiagnostics.snapshot(this@ProjectionService)}") }
+                }
+                if (lastFrameAt > 0) arrivalGap.add(gap)
+                if (received < 3) {
+                    // 诊断：记录 CarLife 帧头时间戳与本机时钟，判断宿主用哪个时钟（可用来测宿主侧延迟）。
+                    val n = received + 1
+                    val wall = System.currentTimeMillis()
+                    val up = SystemClock.uptimeMillis()
+                    dispatch { record("CarLife 帧时间戳：第${n}帧 帧头=$timestampSec，本机 wall=$wall，uptime=$up，elapsed=$arrived，${bytes.size} 字节") }
+                }
+                lastFrameAt = arrived
                 received++
                 val key = Avc.hasNal(bytes, 5)
                 sps = Avc.parameterSet(bytes, 7) ?: sps
@@ -813,11 +1049,22 @@ class ProjectionService : Service() {
         }
         override fun onDecoderReady(width: Int, height: Int) = Unit
         override fun onDecoderError(message: String) = dispatch {
+            if ((message.contains("输入缓冲区超时") || message.contains("解码器恢复失败")) && instrumentDecoder != null) {
+                record(LogLevel.WARN, "仪表转码暂时停顿，已刷新解码器并等待关键帧恢复 · $message")
+                instrumentDecoder?.release()
+                instrumentDecoder = H264Decoder(this, instrumentDecodeFps)
+                instrumentWaitingForKey = true
+                preview.clear()
+                receiver.execute { requestFrame() }
+                return@dispatch
+            }
             stopOutput("仪表转码失败 · " + message)
             record(message)
         }
 
         override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
+        // 解码器 pts 就是 CarLife 帧到达时刻（elapsedRealtime µs），传给预览用于测延迟。
+        override fun onBitmap(bitmap: Bitmap, ptsUs: Long) = preview.update(bitmap, ptsUs * 1000)
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 
         @Synchronized
@@ -833,7 +1080,8 @@ class ProjectionService : Service() {
         fun enableInstrument(enabled: Boolean) {
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
-            instrumentDecoder = if (enabled) H264Decoder(this) else null
+            instrumentDecoder = decoderForEnabledOutput(enabled) { H264Decoder(this, instrumentDecodeFps) }
+            instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
             instrumentWaitingForKey = enabled
             preview.clear()
             if (enabled) receiver.execute { requestFrame() }
@@ -870,6 +1118,7 @@ class ProjectionService : Service() {
                 (received - lastReceived) * 1000.0 / duration,
                 (rendered - lastRendered) * 1000.0 / duration,
             )
+            receiveFps = (received - lastReceived) * 1000.0 / duration
             lastReport = now
             lastReceived = received
             lastRendered = rendered
@@ -879,6 +1128,35 @@ class ProjectionService : Service() {
                 lastRequested = now
                 receiver.execute { requestFrame() }
             }
+        }
+
+        /** Receive state for the diagnostic log (FPS is the last 1-second window while frames still arrive). */
+        fun diagnostics(): String {
+            val last = lastFrameAt
+            val age = if (last == 0L) "无" else "${SystemClock.elapsedRealtime() - last} ms"
+            val decoder = instrumentDecoder?.let {
+                val out = it.lastOutputAtMs
+                "，仪表转码 已送 ${it.queuedFrames}/已解 ${it.decodedFrames}，距上次解出 " +
+                    (if (out == 0L) "无" else "${SystemClock.elapsedRealtime() - out} ms")
+            } ?: "，仪表转码未启用"
+            return String.format(java.util.Locale.ROOT, "已收 %d 帧，接收 %.1f FPS，距上帧 %s", received, receiveFps, age) + decoder
+        }
+
+        fun drainTimings(): String {
+            val decoder = instrumentDecoder
+            val now = SystemClock.elapsedRealtime()
+            val recovery = if (decoder != null && decoder.inputStarvationRecoveries > instrumentDecoderRecoveries) {
+                instrumentDecoderRecoveries = decoder.inputStarvationRecoveries
+                "；解码器输入队列恢复 ${decoder.inputStarvationRecoveries} 次，跳过增量帧 ${decoder.getSkippedFramesWaitingForKey()} 帧，等待关键帧=${decoder.isWaitingForKeyFrame()}"
+            } else ""
+            return "CarLife 帧间隔 ${arrivalGap.drain()}，链路=" + (if (link.isClosed) "已关闭" else "在线") +
+                "，累计 ${link.videoFrames} 帧" +
+                (decoder?.let {
+                    val out = it.lastOutputAtMs
+                    val age = if (out == 0L) "无" else "${now - out} ms"
+                    "，仪表转码 已送 ${it.queuedFrames}/已解 ${it.decodedFrames}，距上次解出 $age，" +
+                        it.drainTimings() + "，位图转换限制 ${instrumentDecodeFps} FPS" + recovery
+                } ?: "，仪表转码未启用")
         }
 
         private fun dispatch(block: () -> Unit) {
@@ -900,6 +1178,8 @@ class ProjectionService : Service() {
 
     companion object {
         private const val CHANNEL = "projection"
+        private const val DIAG_TICK_MS = 5_000L
+        private const val WATCHDOG_MS = 500L
         private const val STOP = "com.example.carwithin.STOP_PROJECTION"
     }
 }

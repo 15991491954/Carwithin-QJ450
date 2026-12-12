@@ -40,8 +40,9 @@ public final class P2pController {
             } else if(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION.equals(a))refreshPeers();
             else if(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION.equals(a)) {
                 NetworkInfo info=i.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO);
+                if(info!=null) listener.log("P2P 连接广播：state="+info.getState()+", detailedState="+info.getDetailedState()+", connected="+info.isConnected());
                 if(info!=null && !info.isConnected()) {
-                    if(route!=null)fail("P2P 链路已断开");
+                    if(route!=null)fail("P2P 链路已断开（系统状态："+info.getDetailedState()+"）");
                 }
                 else verify(generation);
             }
@@ -207,7 +208,8 @@ public final class P2pController {
                     connecting=false;
                     if(route!=null && route.equals(next))return;
                     if(route!=null)invalidate();route=next;
-                    listener.log("身份已核对："+target.mac()+"，"+iface+" "+local.getHostAddress()+" → "+next.remote().getHostAddress());
+                    String band=Build.VERSION.SDK_INT>=29?"，P2P 频率 "+group.getFrequency()+" MHz":"";
+                    listener.log("身份已核对："+target.mac()+"，"+iface+" "+local.getHostAddress()+" → "+next.remote().getHostAddress()+band);
                     listener.route(next);
                 } catch(Exception e){
                     if(connecting)retryVerification(gen,check);

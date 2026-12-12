@@ -101,13 +101,36 @@ class BmsMeterProtocolTest {
         assertArrayEquals(hex("DDA50300FFFD77"), session.request(3900))
     }
 
-    @Test fun shouquPushAndKoveUseDistinctMediaFraming() {
+    @Test fun tcpEofUsesInstrumentNeutralMessage() {
+        val error = try {
+            TailingProtocol.exact(java.io.ByteArrayInputStream(byteArrayOf()), 1)
+            fail("expected EOFException")
+            return
+        } catch (e: java.io.EOFException) {
+            e
+        }
+        assertEquals("仪表 TCP 连接已关闭", error.message)
+    }
+
+    @Test
+    @Throws(Exception::class)
+    fun qianjiangCaptureExtendReplyUsesSdkSupportFunctionAndViewAreaSchema() {
+        val request = "{\"supportFunction\":1,\"viewAreaConfig\":{\"initArea\":0,\"viewCount\":1}}".toByteArray(Charsets.UTF_8)
+
+        val reply = TailingConnection.easyConnCaptureExtendReply(1, true)
+
+        assertEquals("{\"viewAreaConfig\":{\"state\":0},\"supportFunction\":1}", String(reply, Charsets.UTF_8))
+        assertEquals("{\"supportFunction\":0}", String(TailingConnection.easyConnCaptureExtendReply(0,false), Charsets.UTF_8))
+    }
+
+    @Test
+    fun shouquPushAndKoveUseDistinctMediaFraming() {
         val shouqu = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
         shouqu.putShort(1024).putShort(543).putInt(8, 3).put(29, 1)
         assertArrayEquals(hex("030000000004200201"), ShouquConnection.pushMediaReply(shouqu.array()))
         val pxc = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
         pxc.putShort(1025).putShort(515).putInt(24).putInt(0).put(29, 1)
-        assertArrayEquals(hex("020000000004040201"), TailingConnection.easyConnCaptureReply(pxc.array()))
+        assertArrayEquals(hex("020000000004000201"), TailingConnection.easyConnCaptureReply(pxc.array()))
         val annexB = hex("000000016701000000016502")
         val media = Kove450RRConnection.hardVideoPacket(annexB, 1)
         assertArrayEquals(hex("AABBCC00000000001000000001000000") + annexB, media)
