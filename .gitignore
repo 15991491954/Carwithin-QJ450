@@ -53,3 +53,11 @@ reference/
 /ProjectionWidget/
 /HTTPS-SETUP.md
 /UPDATE-PROTOCOL.md
+/Vendor/
+/Native/
+/Examples/
+/.agents/
+/.github/workflows/swift-checks.yml
+/CHANGELOG.md
+/CHANGELOG.en.md
+/CONTRIBUTING.md
