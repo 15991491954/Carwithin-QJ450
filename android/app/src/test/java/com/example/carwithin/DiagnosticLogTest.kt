@@ -2,12 +2,32 @@ package com.example.carwithin
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class DiagnosticLogTest {
     @After
     fun clean() = DiagnosticLog.clear()
+
+    @Test
+    fun clearDeletesPersistedLogsAndEmptiesMemory() {
+        val directory = createTempDir(prefix = "diagnostic-log-clear-")
+        try {
+            val oldLog = File(directory, "carwithin-2026-12-12.log").apply { writeText("old log") }
+            val unrelated = File(directory, "keep.txt").apply { writeText("keep") }
+            DiagnosticLog.record(LogLevel.INFO, "current memory log")
+
+            DiagnosticLog.clear(directory)
+
+            assertTrue(DiagnosticLog.snapshot().isEmpty())
+            assertFalse(oldLog.exists())
+            assertTrue(unrelated.exists())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
 
     @Test
     fun levelFollowsMarkerAndKeywords() {

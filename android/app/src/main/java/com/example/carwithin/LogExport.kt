@@ -13,9 +13,9 @@ internal object LogExport {
         val send = Intent(Intent.ACTION_SEND)
             .setType("application/zip")
             .putExtra(Intent.EXTRA_STREAM, uri)
-            .putExtra(Intent.EXTRA_SUBJECT, "CarWithin 运行日志")
+            .putExtra(Intent.EXTRA_SUBJECT, "CarWithin Dev 运行日志")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(Intent.createChooser(send, "导出 CarWithin 日志")
+        context.startActivity(Intent.createChooser(send, "导出 CarWithin Dev 日志")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }

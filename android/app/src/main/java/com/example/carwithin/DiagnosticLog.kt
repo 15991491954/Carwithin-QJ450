@@ -75,7 +75,16 @@ internal object DiagnosticLog {
     fun snapshot(): List<String> = synchronized(lock) { memory.toList() }
 
     fun clear() {
-        synchronized(lock) { memory.clear() }
+        clear(directory)
+    }
+
+    internal fun clear(directoryToClear: File?) {
+        synchronized(lock) {
+            memory.clear()
+            directoryToClear
+                ?.listFiles { file -> file.isFile && file.name.endsWith(".log") }
+                ?.forEach { it.delete() }
+        }
     }
 
     fun directory(): File? = synchronized(lock) { directory }
@@ -86,17 +95,23 @@ internal object DiagnosticLog {
             ?.sortedBy { it.name } ?: emptyList()
     }
 
+    /** 每日日志文件名；与原作者版本区分，避免导出包内文件同名。 */
+    internal fun dailyFileName(stamp: String): String = "carwithin-dev-$stamp.log"
+
+    /** 导出 zip 的文件名；与原作者版本区分，避免保存到同一目录时互相覆盖。 */
+    internal fun exportFileName(stamp: String): String = "CarWithinDev-logs-$stamp.zip"
+
     fun todayFile(): File? {
         val dir = directory() ?: return null
-        return File(dir, "carwithin-${dayStamp.format(Date())}.log")
+        return File(dir, dailyFileName(dayStamp.format(Date())))
     }
 
     private fun write(line: String) {
         val dir = directory ?: return
-        val file = File(dir, "carwithin-${dayStamp.format(Date())}.log")
+        val file = File(dir, dailyFileName(dayStamp.format(Date())))
         try {
             if (file.length() > MAX_FILE_BYTES) {
-                val rotated = File(dir, "carwithin-${fileStamp.format(Date())}.log")
+                val rotated = File(dir, dailyFileName(fileStamp.format(Date())))
                 if (!file.renameTo(rotated)) file.delete()
             }
             FileOutputStream(file, true).use { output -> output.write((line + "\n").toByteArray(Charsets.UTF_8)) }
@@ -116,9 +131,9 @@ internal object DiagnosticLog {
     fun export(context: Context): File {
         val dir = File(context.cacheDir, "log-exports")
         if (!dir.isDirectory && !dir.mkdirs()) error("无法创建导出目录")
-        val target = File(dir, "CarWithin-logs-${fileStamp.format(Date())}.zip")
+        val target = File(dir, exportFileName(fileStamp.format(Date())))
         val header = buildString {
-            appendLine("CarWithin Android 诊断日志")
+            appendLine("CarWithin Dev Android 诊断日志")
             appendLine("导出时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
             appendLine("应用版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("包名: ${context.packageName}")

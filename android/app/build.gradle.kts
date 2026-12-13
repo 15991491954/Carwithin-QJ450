@@ -10,11 +10,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.xmz28.carwithin"
+        // 与原作者版本（com.xmz28.carwithin）并存安装；发给仪表的包名见 TailingConnection.INSTRUMENT_PACKAGE。
+        applicationId = "com.carwithin.dev"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.0.23"
+        versionCode = 23
+        versionName = "1.0.28"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

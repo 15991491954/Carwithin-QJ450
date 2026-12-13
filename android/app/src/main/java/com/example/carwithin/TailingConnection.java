@@ -40,6 +40,8 @@ final class TailingConnection implements AutoCloseable {
     private volatile int mediaBitrate;
     private int controlLogs;
     private volatile int supportFunction;
+    /** 仪表 0x10010 声明的 supportSyncCorrectTime；官方 SDK 仅在为 true 时在 0x10451 中附带 dateTime。 */
+    private volatile boolean supportSyncCorrectTime;
     private volatile boolean mirrorStartSent;
     private final EasyConnFrameMailbox frameMailbox=new EasyConnFrameMailbox();
     private final EasyConnVideoPumpGate videoPumpGate=new EasyConnVideoPumpGate();
@@ -98,7 +100,7 @@ final class TailingConnection implements AutoCloseable {
         listener.step("EasyConn 监听端口", "本地 "+route.local()+" 的 10922/10921/10920 已就绪，仪表地址 "+route.remote());
         for (int attempt=1; ; attempt++) {
             try (Socket s=profile.qianjiang()?outbound(10930,500):outbound(10930)) {
-                String packageName=profile.pxcPackage(context.getPackageName());
+                String packageName=instrumentPackage(profile);
                 listener.step("EasyConn 探测 10930", "第"+attempt+"次连接成功，发送投屏请求（package="+packageName+"）");
                 s.getOutputStream().write(TailingProtocol.message(0x70000010,new JSONObject()
                     .put("phoneType",profile.zontes150D()?"iOS":"Android").put("packageName",packageName).toString()));
@@ -423,7 +425,7 @@ final class TailingConnection implements AutoCloseable {
         byte[] identity=huid.getBytes(StandardCharsets.UTF_8);if(identity.length>(profile.usesNewZeehoMedia()?245:117))throw new IOException("仪表身份长度异常");
         signedIdentity=rsa.doFinal(identity);
         JSONObject j=new JSONObject().put("pxcVersion","1.0.2").put("phoneUUID",phoneId).put("phoneBrand",Build.BRAND).put("phoneModel",Build.MODEL)
-            .put("phoneOsVersion",Integer.toString(Build.VERSION.SDK_INT)).put("phoneOs","Android").put("package",context.getPackageName())
+            .put("phoneOsVersion",Integer.toString(Build.VERSION.SDK_INT)).put("phoneOs","Android").put("package",INSTRUMENT_PACKAGE)
             .put("versionCode",BuildConfig.VERSION_CODE).put("token",0).put("pubkey",Base64.encodeToString(keys.getPublic().getEncoded(),Base64.NO_WRAP))
             .put("encryptedHUID",Base64.encodeToString(signedIdentity,Base64.NO_WRAP)).put("bluetoothName","").put("supportH264IFrame",zeeho());
         if(profile.usesNewZeehoMedia())j.put("supportFunction",128).put("mirrorRequestReconnect",true);
@@ -475,6 +477,55 @@ final class TailingConnection implements AutoCloseable {
         }
         return out;
     }
+    /**
+     * 发给仪表的手机端包名（10930 探测 packageName、身份应答 package）。
+     * 固定为原 applicationId，与实际安装包名解耦：改包名以便与原作者版本并存时，
+     * 未单独指定包名的档位仍向仪表发送与以前完全相同的值。
+     */
+    static final String INSTRUMENT_PACKAGE = "com.xmz28.carwithin";
+
+    static String instrumentPackage(StreamProfile profile) {
+        return profile.pxcPackage(INSTRUMENT_PACKAGE);
+    }
+
+    /** 哪些 EasyConn 档位回复仪表的时间查询 0x10450（ECP_C2P_QUERY_TIME）。 */
+    static boolean answersEasyConnTimeQuery(StreamProfile profile) {
+        return profile.hondaWake() || profile.hondaTft() || profile.easyConnBle() || profile.cfmoto800Mtx()
+            || profile.zontes150D() || profile.nwt150Pro2025()
+            // 钱江 450：官方 SDK 总会回复；不回复时仪表停在 0x10450，不发 0x103e0，约 10.5 s 后断开（2026-12-13 冷启动日志）。
+            || profile.qianjiang();
+    }
+
+    /** 0x10451 应答载荷：time 为 UTC 毫秒，currentTime 为本地时区毫秒；dateTime 仅在 includeDateTime 时附带。 */
+    static String easyConnTimeQueryJson(long now, TimeZone zone, boolean includeDateTime) throws org.json.JSONException {
+        JSONObject json=new JSONObject().put("time",now).put("currentTime",now+zone.getOffset(now))
+            .put("currentTimeZone",zone.getID());
+        if (includeDateTime) {
+            java.text.SimpleDateFormat date=new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss:SSS", Locale.ROOT);
+            date.setTimeZone(zone);
+            json.put("dateTime",date.format(new Date(now)));
+        }
+        return json.toString();
+    }
+
+    /**
+     * 非钱江 EasyConn 车型在 sendAvc 中同步等待仪表拉帧请求（0x72）时的读取超时。
+     * 与原作者 1.1.3 一致为 5 秒（合并时曾丢失，退回到接入时的 10 秒）。
+     * 钱江由独立拉帧线程处理 0x72，不经过这里。
+     */
+    static int easyConnSyncPullTimeoutMs() {
+        return 5000;
+    }
+
+    /**
+     * 哪些 EasyConn 档位把序列号校验结果 0x201c0（ECP_P2C_CHECK_SN_RESULT）发在 P2C 反向通道上；
+     * 其余档位沿用原作者实现，在收到 0x103e0 的 C2P 通道上发。
+     */
+    static boolean sendsSerialResultOnP2c(StreamProfile profile) {
+        // 钱江 450：官方 SDK 在 P2C 发；在 C2P 发时仪表不进入已授权状态（无 0x104a0、不显示画面）。
+        return profile.easyConnBle() || profile.qianjiang();
+    }
+
     static boolean isNwtClientInfoAck(StreamProfile profile, int command) {
         return profile.nwt150Pro2025() && command == 0x10040;
     }
@@ -556,7 +607,16 @@ final class TailingConnection implements AutoCloseable {
                         }
                     } else if (profile.qianjiang()) {
                         // 第二路控制连接（ECP_CONN_TYPE_P2C）：仪表在这里等手机主动下发消息。
-                        synchronized (this) { reverseControl=socket; }
+                        String serialResult;
+                        synchronized (this) {
+                            reverseControl=socket;
+                            serialResult=pendingSerialResult;
+                            pendingSerialResult=null;
+                        }
+                        if (serialResult != null) {
+                            sendControl(socket,0x201c0,serialResult);
+                            listener.log("EasyConn → P2C 已补发 0x201c0 授权通过");
+                        }
                         boolean controlsMirror=(supportFunction & 0x40000000)!=0;
                         listener.step("EasyConn 反向控制通道", "已建立；仪表支持手机控制投屏="+controlsMirror+"（supportFunction=0x"+Integer.toHexString(supportFunction)+"）");
                         if (!reverseKeepalive) {
@@ -621,19 +681,18 @@ final class TailingConnection implements AutoCloseable {
                     else listener.log("EasyConn 10922 收到 0x" + Integer.toHexString(command));
                 }
                 case 0x10450 -> {
-                    if (!profile.hondaWake() && !profile.hondaTft() && !profile.easyConnBle() && !profile.cfmoto800Mtx()
-                        && !profile.zontes150D() && !profile.nwt150Pro2025()) continue;
+                    if (!answersEasyConnTimeQuery(profile)) continue;
                     listener.log("EasyConn 10922 收到时间同步 0x10450");
-                    long now=System.currentTimeMillis();
-                    TimeZone zone=TimeZone.getDefault();
-                    java.text.SimpleDateFormat date=new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss:SSS", Locale.ROOT);
-                    date.setTimeZone(zone);
-                    response=new JSONObject().put("time",now).put("currentTime",now+zone.getOffset(now))
-                        .put("currentTimeZone",zone.getID()).put("dateTime",date.format(new Date(now))).toString();
+                    // 其余档位保持原行为（始终带 dateTime）；钱江按官方 SDK，仅在仪表声明 supportSyncCorrectTime 时附带。
+                    boolean withDateTime=!profile.qianjiang() || supportSyncCorrectTime;
+                    response=easyConnTimeQueryJson(System.currentTimeMillis(),TimeZone.getDefault(),withDateTime);
+                    if (profile.qianjiang())
+                        listener.step("EasyConn 时间查询", "已回复 0x10451 "+response+"（supportSyncCorrectTime="+supportSyncCorrectTime+"）");
                 }
                 case 0x10010 -> {
                     JSONObject info=json(request);
                     supportFunction=info.optInt("supportFunction");
+                    supportSyncCorrectTime=info.optBoolean("supportSyncCorrectTime");
                     listener.step("EasyConn 仪表参数", "channel="+info.optString("channel")
                         +"，flavor="+info.optString("flavor")
                         +"，supportConnect="+info.optString("supportConnect")
@@ -655,7 +714,7 @@ final class TailingConnection implements AutoCloseable {
                     boolean easyRideLike = profile.hondaTft() || profile.easyConnBle();
                     JSONObject replyObj=new JSONObject().put("pxcVersion","1.0.2").put("phoneUUID",phoneId)
                         .put("phoneBrand",Build.BRAND).put("phoneModel",Build.MODEL).put("phoneOs","Android")
-                        .put("phoneOsVersion",Build.VERSION.RELEASE).put("package",profile.pxcPackage(context.getPackageName()))
+                        .put("phoneOsVersion",Build.VERSION.RELEASE).put("package",instrumentPackage(profile))
                         .put("versionCode",easyRideLike?100:BuildConfig.VERSION_CODE).put("token",0)
                         .put("pubkey",Base64.encodeToString(keys.getPublic().getEncoded(),Base64.NO_WRAP))
                         .put("encryptedHUID",Base64.encodeToString(signed,Base64.NO_WRAP))
@@ -684,7 +743,7 @@ final class TailingConnection implements AutoCloseable {
                     String clientSet=(profile.hondaWake() || profile.easyConnBle()) ? "" : "easy_conn";
                     String statusJson=new JSONObject().put("isOk",true).put("errCode",0).put("errMsg","")
                         .put("id",sn).put("client_set",clientSet).toString();
-                    if (profile.easyConnBle()) {
+                    if (sendsSerialResultOnP2c(profile)) {
                         Socket p2c;
                         synchronized (this) {
                             p2c = reverseControl;
@@ -1098,6 +1157,7 @@ final class TailingConnection implements AutoCloseable {
                     throw new IOException("EasyConn TCP 10920 推送失败；已完成帧数="+avcLogs+"；"+exceptionChain(e),e);
                 }
             }
+            s.setSoTimeout(easyConnSyncPullTimeoutMs());
             var request=TailingProtocol.readAuxiliary(s.getInputStream());
             if (request.command()!=114 || request.payload().length!=0)
                 throw new IOException("EasyConn 拉帧格式无效");
