@@ -1568,7 +1568,9 @@ class ProjectionService : Service() {
         @Synchronized
         fun rebindInstrument() {
             if (closed || instrumentDecoder?.outputSurface === gpuBridge.surface) return
-            recreateInstrumentDecoder(clearPreview = false)
+            // 清掉位图预览：切到显卡时释放旧位图；运行中退回兼容时，不会把投屏开始前残留的旧画面发给仪表。
+            // 锁顺序与 onVideoFrame→onBitmap→preview.update 相同（会话锁 → VideoPreview 锁），不会死锁。
+            recreateInstrumentDecoder(clearPreview = true)
         }
 
         private fun feedInstrument(bytes: ByteArray, key: Boolean) {

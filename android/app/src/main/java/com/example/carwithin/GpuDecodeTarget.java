@@ -97,10 +97,16 @@ final class GpuDecodeTarget implements AutoCloseable {
         long started = SystemClock.elapsedRealtimeNanos();
         for (int i = 0; i < n; i++) texture.updateTexImage();
         texture.getTransformMatrix(matrix);
-        timestampNs = texture.getTimestamp();
-        latchedAtNs = SystemClock.elapsedRealtimeNanos();
+        long timestamp = texture.getTimestamp();
+        long now = SystemClock.elapsedRealtimeNanos();
+        latchTime.addElapsed(started, now);
+        // 解码器 pts 严格递增：时间戳不变说明是迟到的回调、并没有新画面，不算新画面（避免“新画面”帧率虚高）。
+        boolean fresh = !hasPicture || timestamp != timestampNs;
+        frames.latched(n, fresh);
+        if (!fresh) return false;
+        timestampNs = timestamp;
+        latchedAtNs = now;
         hasPicture = true;
-        latchTime.addElapsed(started, latchedAtNs);
         return true;
     }
 

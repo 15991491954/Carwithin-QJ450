@@ -63,15 +63,28 @@ class GpuTranscodeTest {
         val c = LatestFrameCounter()
         repeat(3) { c.onFrameAvailable() }
         assertEquals(3, c.take())
+        c.latched(3, true)
         assertEquals(2, c.drainDropped())
         assertEquals(0, c.take())
+        c.latched(0, true)
         assertEquals(0, c.drainDropped())
         c.onFrameAvailable()
         assertEquals(1, c.take())
+        c.latched(1, true)
         assertEquals(0, c.drainDropped())
         assertEquals(2, c.drainLatched())
         assertEquals(0, c.drainLatched())
         assertEquals(2, c.totalLatched())
+    }
+
+    @Test
+    fun lateCallbackWithSameTimestampIsNotANewPicture() {
+        val c = LatestFrameCounter()
+        c.onFrameAvailable()
+        c.latched(c.take(), false)
+        assertEquals(0, c.drainLatched())
+        assertEquals(0, c.drainDropped())
+        assertEquals(0, c.totalLatched())
     }
 
     @Test
