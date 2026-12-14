@@ -261,6 +261,7 @@ internal class InstrumentOutput(
     onLog: (String) -> Unit,
     onFinished: (String?) -> Unit,
     onTransportLost: (String) -> Unit,
+    onPerf: (OutputPerf) -> Unit = {},
 ) {
     private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
         override fun log(message: String) {
@@ -273,6 +274,8 @@ internal class InstrumentOutput(
         override fun finished() = onFinished(null)
         override fun finished(reason: String?) = onFinished(reason)
         override fun transportLost(reason: String) = onTransportLost(reason)
+        override fun perf(freshFps: Double, encodeFps: Double, instrumentFps: Double, latencyMs: Long, targetFps: Int) =
+            onPerf(OutputPerf(freshFps, encodeFps, instrumentFps, latencyMs.takeIf { it >= 0 }, targetFps))
     }, thinkerRideBle)
 
     fun run() = session.run()

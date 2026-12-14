@@ -45,7 +45,8 @@ final class TailingConnection implements AutoCloseable {
     private volatile boolean mirrorStartSent;
     private final EasyConnFrameMailbox frameMailbox=new EasyConnFrameMailbox();
     private final EasyConnVideoPumpGate videoPumpGate=new EasyConnVideoPumpGate();
-    private int avcLogs;
+    /** 由拉帧线程（或推模式的编码线程）单线程递增；volatile 让编码线程每秒读取时可见。 */
+    private volatile int avcLogs;
     private int idleReplies;
     /** Pull-side diagnostics windows (drained every 5 s by MirrorSession). */
     private final LatencyStats pullInterval=new LatencyStats(),queueWait=new LatencyStats(),frameWrite=new LatencyStats(),endToPhone=new LatencyStats();
@@ -58,6 +59,11 @@ final class TailingConnection implements AutoCloseable {
     private volatile long lastPullAt;
     /** True once after the frame queue overflowed; MirrorSession then asks the encoder for an IDR. */
     boolean takeKeyFrameRequest(){return frameMailbox.takeKeyFrameRequest();}
+    /**
+     * 钱江：已写入仪表 10920 的帧数（拉模式由拉帧线程写、推模式在 sendAvc 中写，二者互斥）。
+     * 实时性能面板每秒从编码线程读取一次；其他机型不使用这个计数。
+     */
+    long instrumentFramesSent(){return avcLogs;}
     /** Frame-queue and pull statistics for the diagnostic log. */
     String videoDiagnostics(){
         long last=lastPullAt;

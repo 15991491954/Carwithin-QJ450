@@ -149,6 +149,8 @@ internal data class ProjectionState(
     val model: InstrumentModel = InstrumentModel.BROWSER,
     val logs: List<String> = emptyList(),
     val logPersist: Boolean = true,
+    /** 诊断页“实时性能面板”开关，默认关闭；只影响手机界面，不进入仪表画面。数据见 [ProjectionService.perfState]。 */
+    val perfPanel: Boolean = false,
     val browserUrl: String? = null,
     val browserSound: Boolean = false,
     val browserScreens: List<String> = emptyList(),
@@ -377,6 +379,7 @@ class ProjectionService : Service() {
         // 必须在首条日志前设置，关闭时启动阶段的日志也不写盘。
         DiagnosticLog.setPersistEnabled(settings.getBoolean("persist_logs", true))
         mutableState.update { it.copy(logPersist = DiagnosticLog.persistEnabled()) }
+        setPerfPanel(settings.getBoolean(PERF_PANEL_KEY, false), persist = false)
         val screenFilter = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -909,6 +912,12 @@ class ProjectionService : Service() {
                     if (output === session) mutableState.update { it.copy(output = status) }
                 }
             },
+            onPerf = { perf ->
+                // 面板关闭时直接返回：每秒一次的空调用，不投递到主线程。
+                if (perfPanelEnabled) main.post {
+                    if (output === session) perfMonitor.reportOutput(perf, SystemClock.elapsedRealtime())
+                }
+            },
             onLog = { message ->
                 main.post {
                     if (output === session && message.contains("失败")) failed = message
@@ -948,6 +957,7 @@ class ProjectionService : Service() {
             },
         )
         output = session
+        perfMonitor.clearOutput()
         sessionLocks.acquire()
         record("仪表输出开始：${model.name} · ${sessionDiagnostics()}")
         if (!testPattern) source?.enableInstrument(true)
@@ -984,6 +994,7 @@ class ProjectionService : Service() {
             ?.let { "${it.methodName}:${it.lineNumber}" } ?: "?"
         record(LogLevel.WARN, "仪表输出停止：原因=$message，调用=$caller · ${sessionDiagnostics()}")
         output = null
+        perfMonitor.clearOutput()
         session.stop()
         sessionLocks.release()
         source?.enableInstrument(browserUsesJpeg)
@@ -1229,6 +1240,47 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(logPersist = enabled) }
     }
 
+    /**
+     * 诊断页“实时性能面板”。关闭时不采样、不刷新界面；打开时主线程每秒读一次已有计数，
+     * 不进入解码、编码、发帧或写盘路径，也不写日志。
+     */
+    internal fun setPerfPanel(enabled: Boolean, persist: Boolean = true) {
+        perfPanelEnabled = enabled
+        main.removeCallbacks(perfTick)
+        perfMonitor.reset()
+        perfSource = null
+        perfFlow.value = PerfPanelState()
+        if (persist) settings.edit().putBoolean(PERF_PANEL_KEY, enabled).apply()
+        mutableState.update { it.copy(perfPanel = enabled) }
+        if (enabled) main.post(perfTick)
+    }
+
+    // 以下字段只在主线程读写；perfPanelEnabled 还会被编码线程读取，所以是 volatile。
+    private val perfMonitor = PerformanceMonitor()
+    private val perfFlow = MutableStateFlow(PerfPanelState())
+    /** 面板数据单独成流，每秒更新时只重组面板本身，不触发整个界面重组。 */
+    internal val perfState = perfFlow.asStateFlow()
+    @Volatile private var perfPanelEnabled = false
+    /** 上一次采样的 CarLife 会话；换会话（含三星重连）时重置，避免新旧会话的帧计数相减。 */
+    private var perfSource: CarLifeSession? = null
+    private val perfTick = object : Runnable {
+        override fun run() {
+            if (!perfPanelEnabled) return
+            val active = source
+            if (active !== perfSource) {
+                perfSource = active
+                perfMonitor.reset()
+                perfFlow.value = PerfPanelState()
+            }
+            if (active != null) {
+                perfMonitor.sample(SystemClock.elapsedRealtime(), active.receivedFrames, active.lastFrameAtMs,
+                    state.value.fps, outputRunning = output != null && !state.value.testPattern)
+                perfFlow.value = perfMonitor.state()
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
+
     internal fun logFiles(): List<File> = DiagnosticLog.files()
 
     private fun keepRunning() {
@@ -1342,6 +1394,9 @@ class ProjectionService : Service() {
         @Volatile private var received = 0L
         @Volatile private var lastFrameAt = 0L
         @Volatile private var receiveFps = 0.0
+        /** 实时性能面板每秒读取一次（只读已有的 volatile 计数）。 */
+        val receivedFrames: Long get() = received
+        val lastFrameAtMs: Long get() = lastFrameAt
         private var lastReceived = 0L
         private var lastRendered = 0L
         private var lastRequested = 0L

@@ -819,6 +819,14 @@ class MainActivity : ComponentActivity() {
                                             Switch(state.logPersist, onCheckedChange = { service?.setLogPersist(it) }, enabled = service != null)
                                         })
                                         Rule()
+                                        Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "实时性能面板", trailing = {
+                                            Switch(state.perfPanel, onCheckedChange = { service?.setPerfPanel(it) }, enabled = service != null)
+                                        })
+                                        Text("打开后在手机预览画面上显示 CarLife 接收、新画面、编码、仪表发送帧率和延迟（最近 10 秒趋势）。只显示在手机上，不会传到仪表，也不写入日志。",
+                                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Rule()
                                         Text(
                                             if (state.logPersist) "共 ${logs.size} 条，按时间先后排列；实时写入本地，每天一个文件，保留 7 天。\n目录：files/diagnostics/"
                                             else "共 ${logs.size} 条，按时间先后排列；本地保存已关闭，只在界面保留最近 400 条，退出应用后不保留。导出时只包含已保存的文件和当前这些条目。",
@@ -1132,6 +1140,8 @@ class MainActivity : ComponentActivity() {
                     AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
                     val card by service.batteryCard.frame.collectAsState()
                     BatteryOverlay(card, Modifier.fillMaxSize())
+                    // 只叠加在手机预览上；仪表画面来自 VideoPreview.source()，不包含这个面板。
+                    if (state.perfPanel) PerformanceOverlay(service.perfState, state.fps, Modifier.align(Alignment.TopEnd).padding(6.dp))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(onClick = fullScreen, modifier = Modifier.weight(1f)) { Text("全屏显示") }

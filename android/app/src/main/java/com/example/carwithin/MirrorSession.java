@@ -26,6 +26,11 @@ public final class MirrorSession {
         default void fail(String step, Throwable error) { log("✖ " + step + "：" + Errors.text(error)); }
         default void fail(String step, String detail) { log("✖ " + step + "：" + detail); }
         default void transportLost(String reason) { finished(reason); }
+        /**
+         * 每秒一次的性能统计（实时性能面板用）。只复用已有的 1 秒统计窗口，不在逐帧路径上调用。
+         * latencyMs &lt; 0 表示本窗口没有可测的新画面；targetFps 是编码器目标帧率（新画面帧率的上限）。
+         */
+        default void perf(double freshFps, double encodeFps, double instrumentFps, long latencyMs, int targetFps) {}
     }
     private static final class KcpLinkLost extends IOException {
         KcpLinkLost() { super("九号七寸 KCP 确认超时"); }
@@ -250,7 +255,9 @@ public final class MirrorSession {
             // 钱江对齐官方：不主动请求同步帧，关键帧只由 i-frame-interval 决定。
             boolean periodicSync=!qianjiang || QianjiangEncoder.REQUESTS_PERIODIC_SYNC;
             Map<Integer,Long> probes=new LinkedHashMap<>();
-            long lastStatsAt=began,lastSourceFrames=0,lastEncodedFrames=0,sourceFrames=0;
+            long lastStatsAt=began,lastSourceFrames=0,lastEncodedFrames=0,sourceFrames=0,lastInstrumentFrames=0;
+            // 实时性能面板：本秒内带 CarLife 到达时刻的新画面，CarLife到达→位图就绪 的累计耗时。
+            long perfLatencyNs=0,perfLatencyCount=0;
             long nextVideoReport=began+5000,lastVideoReportAt=began,lastVideoSource=0,lastVideoFrames=0;
             record Pending(long captured,long ready,long drawStarted,long queued,boolean fresh,long carlife) {}
             // 诊断（每 5 秒一行）：新画面从 CarLife 到达到交给仪表发送队列的各段耗时。
@@ -350,6 +357,7 @@ public final class MirrorSession {
                     sendNs+=sendElapsed;sendMaxNs=Math.max(sendMaxNs,sendElapsed);sendCount++;
                     if(pending!=null && pending.fresh()) {
                         if(pending.carlife()>0) {
+                            perfLatencyNs+=Math.max(0,pending.ready()-pending.carlife());perfLatencyCount++;
                             latSource.add((pending.ready()-pending.carlife())/1_000_000);
                             latPhone.add((sentNs-pending.carlife())/1_000_000);
                         }
@@ -406,6 +414,12 @@ public final class MirrorSession {
                     listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(tcp?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
                         (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
                     listener.log("FPS："+rates+"，目标 "+fps+" FPS");
+                    // 钱江拉帧模式下 sendAvc 只入队、立即返回，packets 是入队数，实际写给仪表的帧数要从连接读取；
+                    // 其他 TCP 路径（含极核、其他 EasyConn）sendAvc 写完才返回，packets 即实际发送帧数；RTP 按编码帧计。
+                    long instrumentFrames=pxc!=null&&qianjiang?pxc.instrumentFramesSent():tcp?packets[0]:frames;
+                    listener.perf((sourceFrames-lastSourceFrames)*1000.0/elapsed,(frames-lastEncodedFrames)*1000.0/elapsed,
+                        (instrumentFrames-lastInstrumentFrames)*1000.0/elapsed,perfLatencyCount>0?perfLatencyNs/1_000_000/perfLatencyCount:-1,fps);
+                    lastInstrumentFrames=instrumentFrames;perfLatencyNs=0;perfLatencyCount=0;
                     if(kcpRef!=null)listener.log("KCP待确认/排队："+kcpRef.waitSnd()+"段");
                     listener.log(String.format(Locale.US,"手机耗时：画面合成+输入准备 %.1f ms/帧，编码提交至输出 %.1f ms/帧，待编码 %d 帧（非端到端延迟）",
                         conversionNs/1e6/Math.max(1,conversionCount),codecNs/1e6/Math.max(1,codecCount),inFlight.size()));
