@@ -815,8 +815,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                     Group("运行日志") {
                                         val logs = state.logs
+                                        Setting(Icons.Outlined.Settings, Gray, "本地保存日志", trailing = {
+                                            Switch(state.logPersist, onCheckedChange = { service?.setLogPersist(it) }, enabled = service != null)
+                                        })
+                                        Rule()
                                         Text(
-                                            "共 ${logs.size} 条，按时间先后排列；每天一个文件，保留 7 天。\n目录：files/diagnostics/",
+                                            if (state.logPersist) "共 ${logs.size} 条，按时间先后排列；实时写入本地，每天一个文件，保留 7 天。\n目录：files/diagnostics/"
+                                            else "共 ${logs.size} 条，按时间先后排列；本地保存已关闭，只在界面保留最近 400 条，退出应用后不保留。导出时只包含已保存的文件和当前这些条目。",
                                             Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                         )

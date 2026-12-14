@@ -148,6 +148,7 @@ internal data class ProjectionState(
     val resolvedCanvasHeight: Int = InstrumentOutput.HEIGHT,
     val model: InstrumentModel = InstrumentModel.BROWSER,
     val logs: List<String> = emptyList(),
+    val logPersist: Boolean = true,
     val browserUrl: String? = null,
     val browserSound: Boolean = false,
     val browserScreens: List<String> = emptyList(),
@@ -373,6 +374,9 @@ class ProjectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLog.attach(this)
+        // 必须在首条日志前设置，关闭时启动阶段的日志也不写盘。
+        DiagnosticLog.setPersistEnabled(settings.getBoolean("persist_logs", true))
+        mutableState.update { it.copy(logPersist = DiagnosticLog.persistEnabled()) }
         val screenFilter = android.content.IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -1212,6 +1216,17 @@ class ProjectionService : Service() {
     internal fun clearLogs() {
         DiagnosticLog.clear()
         mutableState.update { it.copy(logs = emptyList()) }
+    }
+
+    /** 日志页开关：关闭后只在界面保留最近日志，不再写入本地文件。 */
+    internal fun setLogPersist(enabled: Boolean) {
+        if (DiagnosticLog.persistEnabled() == enabled) return
+        // 关闭前先写一行、打开后再写一行，导出的文件里能看出中间缺了哪段时间。
+        if (!enabled) record(LogLevel.INFO, "本地日志记录已关闭（界面仍显示最近日志）")
+        DiagnosticLog.setPersistEnabled(enabled)
+        if (enabled) record(LogLevel.INFO, "本地日志记录已打开")
+        settings.edit().putBoolean("persist_logs", enabled).apply()
+        mutableState.update { it.copy(logPersist = enabled) }
     }
 
     internal fun logFiles(): List<File> = DiagnosticLog.files()

@@ -47,6 +47,7 @@ internal object DiagnosticLog {
     private val dayStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     private val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
     private var directory: File? = null
+    private var persist = true
 
     fun attach(context: Context) {
         synchronized(lock) {
@@ -57,6 +58,18 @@ internal object DiagnosticLog {
         }
     }
 
+    /** 仅供单元测试：直接指定日志目录（不做过期清理）。 */
+    internal fun attachDirectory(target: File?) {
+        synchronized(lock) { directory = target }
+    }
+
+    /** 是否把日志写入本地文件；关闭后界面仍保留最近 [MAX_MEMORY] 条。 */
+    fun setPersistEnabled(enabled: Boolean) {
+        synchronized(lock) { persist = enabled }
+    }
+
+    fun persistEnabled(): Boolean = synchronized(lock) { persist }
+
     /** 记录一条日志，返回更新后的界面快照（时间顺序，旧→新）。 */
     fun record(level: LogLevel, message: String): List<String> {
         if (message.isBlank()) return snapshot()
@@ -65,7 +78,7 @@ internal object DiagnosticLog {
         synchronized(lock) {
             memory.addLast(line)
             while (memory.size > MAX_MEMORY) memory.removeFirst()
-            write(line)
+            if (persist) write(line)
             return memory.toList()
         }
     }
