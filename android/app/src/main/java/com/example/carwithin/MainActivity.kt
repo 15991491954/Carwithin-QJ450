@@ -1248,6 +1248,28 @@ class MainActivity : ComponentActivity() {
             ModelSelector(service, state)
             Rule()
             Setting(Icons.Outlined.Build, Gray, "显示区域", enabled = !state.outputRunning) { editingArea = true }
+            if (state.model == InstrumentModel.QJ_SAISAI450_5) {
+                Rule()
+                var wideExpanded by remember { mutableStateOf(false) }
+                Box {
+                    val wide = state.qjWideCanvas
+                    val value = if (wide == QjWideCanvas.CURRENT) wide.title else "${wide.title}（试验）"
+                    Setting(Icons.Outlined.Build, Gray, "CarLife 宽屏画布", value,
+                        enabled = !state.outputRunning && !state.carLifeRunning, selector = true) { wideExpanded = true }
+                    DropdownMenu(wideExpanded, { wideExpanded = false }) {
+                        QjWideCanvas.entries.forEach { choice ->
+                            DropdownMenuItem(text = { Text("${choice.title}（${choice.note}）") }, onClick = {
+                                service.selectQjWideCanvas(choice)
+                                wideExpanded = false
+                            })
+                        }
+                    }
+                }
+                Text("试验手机是否接受与仪表同比例的 CarLife 画布，用来去掉两边黑边。仪表无法正常显示时选回「当前尺寸」。修改后需重新连接 CarLife 才生效。",
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
             Rule()

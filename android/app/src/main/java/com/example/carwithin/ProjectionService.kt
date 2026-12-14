@@ -102,6 +102,29 @@ internal fun instrumentCarLifeCanvas(model: InstrumentModel): Pair<Int, Int> = w
     else -> InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
 }
 
+/**
+ * 钱江 赛450（5寸）CarLife 宽屏画布试验。
+ *
+ * 2026-12-13 实测：OPPO Car+ 把 800×352 改成 848×480、把 1920×960 改成 1920×1080/1140，
+ * FIT 缩放进 800×352 后两边各约 87 px 黑边。这里提供几个与仪表同为约 2.27:1 的申请尺寸，
+ * 用来验证手机是否接受其中某一个。[CURRENT] 保持 1.0.28 的申请逻辑，是无法显示时的还原项。
+ */
+internal enum class QjWideCanvas(val title: String, val note: String, val width: Int, val height: Int) {
+    CURRENT("当前尺寸", "与 1.0.28 相同；宽屏无法显示时选回这一项", 0, 0),
+    W1600_704("1600×704", "仪表比例 ×2", 1600, 704),
+    W1920_848("1920×848", "仪表比例 1080p 宽度", 1920, 848),
+    W1280_560("1280×560", "仪表比例 较小", 1280, 560),
+    ;
+
+    companion object {
+        fun decode(name: String?): QjWideCanvas = entries.find { it.name == name } ?: CURRENT
+    }
+}
+
+/** 返回宽屏试验要申请的 CarLife 画布；null 表示沿用原有逻辑（其他车型或选了 [QjWideCanvas.CURRENT]）。 */
+internal fun qianjiangWideCanvasRequest(choice: QjWideCanvas, model: InstrumentModel): Pair<Int, Int>? =
+    if (model == InstrumentModel.QJ_SAISAI450_5 && choice != QjWideCanvas.CURRENT) choice.width to choice.height else null
+
 internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
@@ -120,6 +143,7 @@ internal data class ProjectionState(
     val testPattern: Boolean = false,
     val fps: Int = DEFAULT_CARLIFE_FPS,
     val resolutionMode: CarLifeResolutionMode = DEFAULT_CARLIFE_RESOLUTION_MODE,
+    val qjWideCanvas: QjWideCanvas = QjWideCanvas.CURRENT,
     val resolvedCanvasWidth: Int = InstrumentOutput.WIDTH,
     val resolvedCanvasHeight: Int = InstrumentOutput.HEIGHT,
     val model: InstrumentModel = InstrumentModel.BROWSER,
@@ -372,6 +396,7 @@ class ProjectionService : Service() {
         mutableState.update {
             it.copy(fps = settings.getInt("fps", DEFAULT_CARLIFE_FPS).takeIf { fps -> fps in carLifeFrameRates } ?: DEFAULT_CARLIFE_FPS,
                 resolutionMode = savedResMode,
+                qjWideCanvas = QjWideCanvas.decode(settings.getString("qj_carlife_wide_canvas", null)),
                 resolvedCanvasWidth = canvasW,
                 resolvedCanvasHeight = canvasH,
                 model = initialModel, browserScreens = savedBrowserScreens(),
@@ -650,6 +675,12 @@ class ProjectionService : Service() {
         settings.edit().putString("carlife_resolution_mode", mode.name).apply()
     }
 
+    internal fun selectQjWideCanvas(choice: QjWideCanvas) {
+        if (source != null || output != null) return
+        mutableState.update { it.copy(qjWideCanvas = choice) }
+        settings.edit().putString("qj_carlife_wide_canvas", choice.name).apply()
+    }
+
     internal fun resolvedCanvasFor(mode: CarLifeResolutionMode, model: InstrumentModel = state.value.model): Pair<Int, Int> {
         val (phoneW, phoneH) = phoneScreenSize()
         return resolveCarLifeCanvas(mode, model, phoneW, phoneH)
@@ -715,13 +746,17 @@ class ProjectionService : Service() {
         val decoderBitmapFps = instrumentBitmapDecodeFps(model)
         val fullAmap = Build.VERSION.SDK_INT >= 29 &&
             getSharedPreferences("android_navigation", MODE_PRIVATE).getBoolean("full_amap", false)
+        // 钱江 赛450 宽屏试验优先；选“当前尺寸”时为 null，沿用下面的原有逻辑。
+        val wideCanvas = if (browserSize == null) qianjiangWideCanvasRequest(state.value.qjWideCanvas, model) else null
         // 用户开启高德完整地图时沿用原作者的分辨率选择；否则仪表按车型请求画布（目前仅钱江 赛450 与默认不同）。
-        val canvas = browserSize ?: when {
+        val canvas = browserSize ?: wideCanvas ?: when {
             fullAmap -> resolvedCanvasFor(state.value.resolutionMode)
             model.isInstrument -> instrumentCarLifeCanvas(model)
             else -> InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT
         }
-        if (!fullAmap && model.isInstrument && canvas != (InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT)) {
+        if (wideCanvas != null) {
+            record("CarLife 宽屏画布试验：请求 ${canvas.first}×${canvas.second}（${model.name}，设置=${state.value.qjWideCanvas.name}，高德完整地图=$fullAmap；实际以手机 VIDEO_INIT_DONE 应答为准）")
+        } else if (!fullAmap && model.isInstrument && canvas != (InstrumentOutput.WIDTH to InstrumentOutput.HEIGHT)) {
             record("CarLife 画布按仪表比例请求 ${canvas.first}×${canvas.second}（${model.name}；实际以手机 VIDEO_INIT_DONE 应答为准）")
         }
         val session = CarLifeSession(fps = state.value.fps, requestedWidth = canvas.first, requestedHeight = canvas.second,
