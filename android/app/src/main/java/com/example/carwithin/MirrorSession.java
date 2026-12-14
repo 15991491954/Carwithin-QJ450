@@ -59,6 +59,23 @@ public final class MirrorSession {
         default String layout() { return ""; }
         default boolean observeFrames(Runnable listener) { return false; }
         default void close() {}
+        /** 赛450 显卡转码来源；null（默认）= 只走 draw() 位图路径，其他来源不受影响。 */
+        default Gpu gpu() { return null; }
+
+        /** 编码线程调用。画面经解码器 → SurfaceTexture 直接进入显卡，不经过 draw()。 */
+        interface Gpu {
+            /** 把显卡解码 Surface 交给 CarLife 会话；返回时解码器已改用该 Surface（或尚无会话）。 */
+            void attach(android.view.Surface surface);
+            /** 撤回 Surface；返回时解码器已不再使用它。 */
+            void detach(android.view.Surface surface);
+            /** {来源宽, 来源高, 显示区域 左, 上, 右, 下}（已按画布限定）；来源尺寸未知时为 null。 */
+            int[] layout(int canvasWidth, int canvasHeight);
+            /** 电池卡片版本，变化时编码线程调用 card() 重新上传纹理。 */
+            long cardVersion();
+            /** 画布尺寸、透明背景的电池卡片（复用同一张 Bitmap）；不显示时为 null。 */
+            Bitmap card(int canvasWidth, int canvasHeight);
+            StreamProfile profile();
+        }
     }
     private final android.content.Context context;
     private final P2pController.Route route;
@@ -144,6 +161,7 @@ public final class MirrorSession {
         thinkerRide = thinker;
         tailing=pxc;
         MediaCodec codec=null;GpuEncoderSurface gpu=null;Bitmap bitmap=null;FileOutputStream saved=null;
+        FrameSource.Gpu gpuFrames=null;GpuDecodeTarget gpuTarget=null;
         long[] packets={0},bytes={0};int frames=0,replies=0,counter=0;long lastReply=0;
         String transportFailure = null;
         try {
@@ -220,6 +238,28 @@ public final class MirrorSession {
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int[] rgb=gpu==null?new int[width*height]:null;
             byte[] yRow=gpu==null?new byte[width]:null;
+            // 赛450 显卡转码：只有来源提供显卡接口、且编码器 Surface 可用时启用；任一步失败都退回原位图路径。
+            if(source.gpu()!=null) {
+                if(gpu==null) listener.log("显卡转码不可用（编码器 Surface 不可用），本次投屏改用兼容方式");
+                else {
+                    gpuFrames=source.gpu();
+                    try {
+                        gpuTarget=new GpuDecodeTarget(gpu);
+                        gpuFrames.attach(gpuTarget.surface());
+                        listener.log("转码方式=显卡（仪表解码器 → SurfaceTexture → OpenGL → 编码器）");
+                    } catch(RuntimeException e) {
+                        if(gpuTarget!=null){
+                            try{gpuFrames.detach(gpuTarget.surface());}catch(RuntimeException ignored){}
+                            try{gpuTarget.close();}catch(RuntimeException ignored){}
+                        }
+                        gpu.resetState();
+                        gpuTarget=null;gpuFrames=null;
+                        listener.log("显卡转码不可用（初始化："+e.getMessage()+"），本次投屏改用兼容方式");
+                    }
+                }
+            }
+            boolean gpuFresh=false;long gpuCardVersion=Long.MIN_VALUE,sourceOffset=0;
+            int[] gpuLastLayout=null;String gpuLayoutText="";RuntimeException gpuFailure=null;
             NinebotProtocol protocol=new NinebotProtocol();MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             Kcp kcp=null;
             if(profile.transport()==StreamProfile.Transport.KCP && control!=null) {
@@ -273,13 +313,34 @@ public final class MirrorSession {
                 if(zx!=null) zx.checkHealth();
                 if(thinker!=null) thinker.checkHealth();
                 if(sq!=null) sq.checkHealth();
-                if((kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 && FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,source.hasFreshFrame(),fps)) {
+                // 显卡转码：每轮都取出已到达的解码帧（只留最新一帧），避免解码器输出缓冲被占满。
+                if(gpuTarget!=null) {
+                    try{if(gpuTarget.latch())gpuFresh=true;}catch(RuntimeException e){gpuFailure=e;}
+                }
+                if(gpuFailure==null && (kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 &&
+                    FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,gpuTarget!=null?gpuFresh:source.hasFreshFrame(),fps)) {
                     if(periodicSync && now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+500;}
                     long drawStartedNs=SystemClock.elapsedRealtimeNanos();
-                    int input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
+                    long pts=(now-began)*1000;
+                    int input;
+                    if(gpuTarget!=null) {
+                        int[] in=gpuTarget.hasPicture()?gpuFrames.layout(width,height):null;
+                        input=in!=null?0:-1;
+                        if(in!=null) try {
+                            long version=gpuFrames.cardVersion();
+                            if(version!=gpuCardVersion){gpuTarget.setCard(gpuFrames.card(width,height));gpuCardVersion=version;}
+                            float[] area=GpuFrameGeometry.pictureArea(gpuFrames.profile(),in[0],in[1],width,height,in[2],in[3],in[4],in[5]);
+                            gpuTarget.draw(GpuFrameGeometry.ndc(area,width,height),GpuFrameGeometry.scissor(width,height,in[2],in[3],in[4],in[5]),pts);
+                            if(!Arrays.equals(in,gpuLastLayout)) {
+                                gpuLastLayout=in;
+                                gpuLayoutText="转码=显卡，来源 "+in[0]+"×"+in[1]+" → 编码画布 "+width+"×"+height+"，有效画面 "+Math.round(area[2]-area[0])+"×"+Math.round(area[3]-area[1])+
+                                    "，黑边 左"+(int)area[0]+"/右"+(width-(int)area[2])+"/上"+(int)area[1]+"/下"+(height-(int)area[3]);
+                            }
+                        } catch(RuntimeException e){gpuFailure=e;input=-1;}
+                    } else input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
                     if(input>=0) {
-                        long pts=(now-began)*1000;
-                        if(gpu!=null)gpu.submit(bitmap,pts,source.freshFrame());
+                        if(gpuTarget!=null){/* 已由 GpuDecodeTarget.draw() 绘制并交换到编码器 */}
+                        else if(gpu!=null)gpu.submit(bitmap,pts,source.freshFrame());
                         else {
                             bitmap.getPixels(rgb,0,width,0,0,width,height);
                             Image image=codec.getInputImage(input);
@@ -290,11 +351,28 @@ public final class MirrorSession {
                         long queuedNs=SystemClock.elapsedRealtimeNanos();
                         conversionNs+=queuedNs-drawStartedNs;conversionCount++;
                         inputMaxNs=Math.max(inputMaxNs,queuedNs-drawStartedNs);
-                        long captured=source.captureStartedNs(),ready=source.readyNs();
-                        inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,source.freshFrame(),captured));submitted++;
-                        source.submitted();lastSubmittedAt=now;
+                        long captured,ready;boolean freshPicture;
+                        if(gpuTarget!=null) {
+                            // SurfaceTexture 时间戳 = 解码器 pts×1000 = CarLife 到达时刻（elapsedRealtime ns）；异常值按未知处理。
+                            captured=gpuTarget.timestampNs();
+                            if(captured<=0 || captured>drawStartedNs || drawStartedNs-captured>10_000_000_000L)captured=0;
+                            ready=gpuTarget.latchedAtNs();freshPicture=gpuFresh;
+                        } else {captured=source.captureStartedNs();ready=source.readyNs();freshPicture=source.freshFrame();}
+                        inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,freshPicture,captured));submitted++;
+                        if(gpuTarget!=null)gpuFresh=false;else source.submitted();
+                        lastSubmittedAt=now;
                         nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
                     }
+                }
+                if(gpuFailure!=null) {
+                    // 运行中出错：撤回 Surface（CarLife 会话改回位图解码器）、释放显卡资源，之后走原位图路径继续投屏。
+                    listener.log("显卡转码不可用（运行中："+exceptionChain(gpuFailure)+"），本次投屏改用兼容方式");
+                    try{gpuFrames.detach(gpuTarget.surface());}catch(RuntimeException ignored){}
+                    try{gpuTarget.close();}catch(RuntimeException ignored){}
+                    gpu.resetState();
+                    long sourceCount=source.freshFrames();
+                    sourceOffset=sourceCount<0?0:Math.max(0,sourceFrames-sourceCount);
+                    gpuTarget=null;gpuFrames=null;gpuFresh=false;gpuFailure=null;
                 }
                 int output;
                 while((output=codec.dequeueOutputBuffer(info,0))!=MediaCodec.INFO_TRY_AGAIN_LATER) {
@@ -380,11 +458,14 @@ public final class MirrorSession {
                         (sourceFrames-lastVideoSource)*1000.0/span,(frames-lastVideoFrames)*1000.0/span,profile.fps(),pxc.videoDiagnostics()));
                     listener.log("EasyConn 延迟分解（近5秒新画面）：CarLife到达→位图就绪 "+latSource.drain()+"；位图→开始送编码 "+latWaitDraw.drain()
                         +"；编码+入队 "+latCodec.drain()+"；CarLife到达→进入发送队列 "+latPhone.drain()+"；"+pxc.pullDiagnostics());
-                    String layout=source.layout();
+                    String layout=gpuTarget!=null?gpuLayoutText:source.layout();
                     if(!layout.isEmpty() && !layout.equals(lastLayout)){lastLayout=layout;listener.log("EasyConn 画面布局："+layout);}
+                    if(gpuTarget!=null)listener.log("显卡转码（近5秒）：取到新画面 "+gpuTarget.frames.drainLatched()+" 次，丢弃旧帧 "+gpuTarget.frames.drainDropped()+
+                        " 帧；取帧 "+gpuTarget.latchTime.drain()+"；绘制+交换 "+gpuTarget.drawTime.drain());
                     lastVideoReportAt=now;lastVideoSource=sourceFrames;lastVideoFrames=frames;nextVideoReport=now+5000;
                 }
-                long fresh=source.freshFrames();sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh);
+                long fresh=gpuTarget!=null?gpuTarget.frames.totalLatched():source.freshFrames();
+                sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh+(gpuTarget!=null?0:sourceOffset));
                 if(kcpRef!=null && video!=null) {
                     for(int n=0;n<16;n++) {
                         DatagramPacket ack=new DatagramPacket(new byte[2048],2048);
@@ -447,6 +528,12 @@ public final class MirrorSession {
             }
         }
         finally {
+            // 先撤回显卡解码 Surface（CarLife 会话同步改回位图解码器），再在本线程释放显卡资源。
+            if(gpuTarget!=null) {
+                try{gpuFrames.detach(gpuTarget.surface());}catch(RuntimeException ignored){}
+                try{gpuTarget.close();}catch(RuntimeException ignored){}
+                gpuTarget=null;
+            }
             if(sq!=null){sq.close();shouqu=null;}
             if(kove!=null){kove.close();kove450RR=null;}
             if(zx!=null){zx.close();zxmoto=null;}

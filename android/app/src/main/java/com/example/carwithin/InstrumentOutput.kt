@@ -124,11 +124,18 @@ internal class VideoPreview {
     private var previewGeneration = 0L
     private var browserJpeg: Pair<Long, ByteArray>? = null
     private var batteryCard: BatteryCardFrame? = null
+    /** 显卡转码：电池卡片版本（变化时编码线程重新生成卡片纹理）。 */
+    private var cardVersion = 0L
+    /** 显卡转码：编码线程与 CarLife 会话之间交换解码 Surface（由 ProjectionService 设置）。 */
+    @Volatile var gpuBridge: GpuDecodeBridge<android.view.Surface>? = null
+    /** 显卡转码：CarLife 画面尺寸（协商值，解码器输出格式确定后改为实际值）。 */
+    @Volatile var gpuSourceSize: Pair<Int, Int>? = null
 
     @Synchronized
     fun setBatteryCard(text: BatteryCardFrame) {
         if (batteryCard == text) return
         batteryCard = text
+        cardVersion++
         serial++
         frameObserver?.run()
     }
@@ -192,7 +199,45 @@ internal class VideoPreview {
         }
     }
 
-    fun source(profile: StreamProfile, displayArea: OutputDisplayArea): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+    fun source(profile: StreamProfile, displayArea: OutputDisplayArea, gpuTranscode: Boolean = false): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+        private val gpuFrames = if (gpuTranscode) object : MirrorSession.FrameSource.Gpu {
+            private var card: Bitmap? = null
+            private val gpuCardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+            override fun attach(surface: android.view.Surface) { gpuBridge?.attach(surface) }
+            override fun detach(surface: android.view.Surface) { gpuBridge?.detach(surface) }
+            override fun profile() = profile
+
+            override fun layout(canvasWidth: Int, canvasHeight: Int): IntArray? {
+                val (sourceWidth, sourceHeight) = gpuSourceSize ?: return null
+                if (sourceWidth <= 0 || sourceHeight <= 0) return null
+                val area = displayArea.bounded(canvasWidth, canvasHeight)
+                return intArrayOf(sourceWidth, sourceHeight, area.left, area.top, area.right, area.bottom)
+            }
+
+            override fun cardVersion(): Long = synchronized(this@VideoPreview) { cardVersion }
+
+            /** 与 CPU 路径 draw() 相同：可用区域内裁剪，按可用区域绘制电池卡片；其余透明。 */
+            override fun card(canvasWidth: Int, canvasHeight: Int): Bitmap? {
+                val frame = synchronized(this@VideoPreview) { batteryCard } ?: return null
+                if (!frame.visible) return null
+                val target = card?.takeIf { it.width == canvasWidth && it.height == canvasHeight }
+                    ?: Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ARGB_8888).also {
+                        card?.recycle()
+                        card = it
+                    }
+                target.eraseColor(Color.TRANSPARENT)
+                val area = displayArea.bounded(canvasWidth, canvasHeight)
+                val usableWidth = canvasWidth - area.left - area.right
+                val usableHeight = canvasHeight - area.top - area.bottom
+                val canvas = Canvas(target)
+                canvas.clipRect(area.left, area.top, canvasWidth - area.right, canvasHeight - area.bottom)
+                return drawBatteryCard(canvas, gpuCardPaint, frame, area.left.toFloat(), area.top.toFloat(),
+                    usableWidth.toFloat(), usableHeight.toFloat())?.let { target }
+            }
+        } else null
+
+        override fun gpu(): MirrorSession.FrameSource.Gpu? = gpuFrames
         private var drawn = -1L
         private var fresh = false
         private var updates = 0L
@@ -262,8 +307,9 @@ internal class InstrumentOutput(
     onFinished: (String?) -> Unit,
     onTransportLost: (String) -> Unit,
     onPerf: (OutputPerf) -> Unit = {},
+    gpuTranscode: Boolean = false,
 ) {
-    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
+    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea, gpuTranscode), object : MirrorSession.Listener {
         override fun log(message: String) {
             if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
                 !message.startsWith("新来源帧") && !message.startsWith("封包/发送") &&

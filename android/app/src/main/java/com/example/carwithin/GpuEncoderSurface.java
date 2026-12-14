@@ -64,6 +64,31 @@ final class GpuEncoderSurface implements AutoCloseable {
         require(EGLExt.eglPresentationTimeANDROID(display,window,ptsUs*1000),"eglPresentationTimeANDROID");
         require(EGL14.eglSwapBuffers(display,window),"eglSwapBuffers");
     }
+    int width(){return width;}
+    int height(){return height;}
+    /** GPU transcode path: frame already drawn into the window surface by GpuDecodeTarget. */
+    void present(long ptsUs) {
+        require(EGLExt.eglPresentationTimeANDROID(display,window,ptsUs*1000),"eglPresentationTimeANDROID");
+        require(EGL14.eglSwapBuffers(display,window),"eglSwapBuffers");
+    }
+    /** Leaves no GPU-path state behind before submit() takes over (runtime fallback to the bitmap path). */
+    void resetState() {
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);GLES20.glDisable(GLES20.GL_BLEND);
+        for(int i=0;i<8;i++)GLES20.glDisableVertexAttribArray(i);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,0);
+        for(int i=0;i<16 && GLES20.glGetError()!=GLES20.GL_NO_ERROR;i++){}
+    }
+    static int program(String vertex,String fragment) {
+        int vs=shader(GLES20.GL_VERTEX_SHADER,vertex),fs=0,linkedProgram=0;
+        try {
+            fs=shader(GLES20.GL_FRAGMENT_SHADER,fragment);
+            linkedProgram=GLES20.glCreateProgram();GLES20.glAttachShader(linkedProgram,vs);GLES20.glAttachShader(linkedProgram,fs);GLES20.glLinkProgram(linkedProgram);
+            int[] linked=new int[1];GLES20.glGetProgramiv(linkedProgram,GLES20.GL_LINK_STATUS,linked,0);
+            if(linked[0]==0){String reason=GLES20.glGetProgramInfoLog(linkedProgram);GLES20.glDeleteProgram(linkedProgram);throw new IllegalStateException("GL link: "+reason);}
+            return linkedProgram;
+        } finally {GLES20.glDeleteShader(vs);if(fs!=0)GLES20.glDeleteShader(fs);}
+    }
+    static void check(String operation){checkGl(operation);}
     private static int shader(int kind,String text) {
         int shader=GLES20.glCreateShader(kind);GLES20.glShaderSource(shader,text);GLES20.glCompileShader(shader);
         int[] compiled=new int[1];GLES20.glGetShaderiv(shader,GLES20.GL_COMPILE_STATUS,compiled,0);

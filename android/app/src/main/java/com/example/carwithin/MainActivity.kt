@@ -812,6 +812,14 @@ class MainActivity : ComponentActivity() {
                                         Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "仅连接 CarLife", enabled = !state.carLifeRunning && service != null) {
                                             service?.startCarLife()
                                         }
+                                        Rule()
+                                        Setting(Icons.Outlined.Settings, Indigo, "仪表转码方式", enabled = service != null, trailing = {
+                                            Text(state.transcodeMode.title, color = MaterialTheme.colorScheme.primary)
+                                        }) { service?.cycleTranscodeMode() }
+                                        Text("仅钱江 赛450 5 寸生效，点按切换，下次开始投屏生效。自动/显卡：画面在显卡中转换，失败时本次投屏自动改用兼容；兼容：1.0.32 的 CPU 位图方式。",
+                                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Group("运行日志") {
                                         val logs = state.logs

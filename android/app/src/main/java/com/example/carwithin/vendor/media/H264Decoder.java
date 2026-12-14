@@ -70,11 +70,17 @@ public final class H264Decoder {
     private volatile boolean resetForKeyFrame;
     private final DecoderRecoveryGate recoveryGate = new DecoderRecoveryGate();
     private final BitmapFrameRateGate bitmapFrameRateGate;
+    /** 显卡转码模式的输出 Surface（null = CPU 位图模式）。 */
+    private final android.view.Surface outputSurface;
+    /** 显卡模式：接收线程上 releaseOutputBuffer(render=true) 的耗时，用于确认接收线程不被阻塞。 */
+    private final com.example.carwithin.LatencyStats releaseTime = new com.example.carwithin.LatencyStats();
 
     /** One diagnostic window (resets): decoder latency, conversion time, and bitmap-frame gate counters. */
     public String drainTimings() {
-        String result = "到达→解出 " + decodeLatency.drain() + "，YUV→位图 " + convertTime.drain()
-            + "，位图闸门跳过 " + suppressedBitmaps.getAndSet(0) + " 帧，输入等待 " + inputWait.drain()
+        String conversion = outputSurface != null
+            ? "，显卡输出 releaseOutputBuffer " + releaseTime.drain()
+            : "，YUV→位图（仅实际转换帧） " + convertTime.drain() + "，位图闸门跳过 " + suppressedBitmaps.getAndSet(0) + " 帧";
+        String result = "到达→解出 " + decodeLatency.drain() + conversion + "，输入等待 " + inputWait.drain()
             + "，输入饥饿恢复 " + inputStarvationRecoveries + " 次，关键帧等待期间跳过 " + recoveryGate.skippedFrames()
             + " 帧，等待关键帧恢复=" + resetForKeyFrame;
         return result;
@@ -116,8 +122,21 @@ public final class H264Decoder {
 
     /** maxBitmapFps bounds CPU YUV→ARGB conversion, independently of compressed H.264 input cadence. */
     public H264Decoder(Listener listener, int maxBitmapFps) {
+        this(listener, maxBitmapFps, null);
+    }
+
+    /**
+     * outputSurface != null：显卡转码模式，解码结果直接 releaseOutputBuffer(render=true) 到该 Surface
+     * （SurfaceTexture），不做 YUV→位图、不调用 onBitmap。为 null 时与原有 CPU 路径完全相同。
+     */
+    public H264Decoder(Listener listener, int maxBitmapFps, android.view.Surface outputSurface) {
         this.listener = listener;
         this.bitmapFrameRateGate = new BitmapFrameRateGate(maxBitmapFps);
+        this.outputSurface = outputSurface;
+    }
+
+    public android.view.Surface getOutputSurface() {
+        return outputSurface;
     }
 
     public boolean isStarted() {
@@ -216,7 +235,7 @@ public final class H264Decoder {
             format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
             format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 2 * 1024 * 1024);
-            codec.configure(format, null, null, 0);
+            codec.configure(format, outputSurface, null, 0);
             codec.start();
             bufferInfo = new MediaCodec.BufferInfo();
             started = true;
@@ -286,11 +305,25 @@ public final class H264Decoder {
                     height = f.getInteger("crop-bottom") - (f.containsKey("crop-top") ? f.getInteger("crop-top") : 0) + 1;
                 }
                 android.util.Log.d("CarNine/H264", "输出画布 " + width + "x" + height
-                        + " color-format=" + f.getInteger(MediaFormat.KEY_COLOR_FORMAT));
+                        + " color-format=" + (f.containsKey(MediaFormat.KEY_COLOR_FORMAT) ? f.getInteger(MediaFormat.KEY_COLOR_FORMAT) : -1));
+                // 显卡模式：把解码器实际画面尺寸（已去掉对齐补边）交给编码线程计算画面位置。
+                if (outputSurface != null) listener.onDecoderReady(width, height);
                 continue;
             }
             if (output < 0) {
                 return;
+            }
+            if (bufferInfo.size > 0 && outputSurface != null) {
+                long ptsUs = bufferInfo.presentationTimeUs;
+                long outNs = android.os.SystemClock.elapsedRealtimeNanos();
+                decodeLatency.add((outNs / 1000 - ptsUs) / 1000);
+                // 画面交给 SurfaceTexture，时间戳 = pts×1000（CarLife 到达时刻 ns），由编码线程取用。
+                codec.releaseOutputBuffer(output, true);
+                releaseTime.addElapsed(outNs, android.os.SystemClock.elapsedRealtimeNanos());
+                frameIndex++;
+                lastOutputAtMs = android.os.SystemClock.elapsedRealtime();
+                listener.onFrameRendered(frameIndex, lastLuma);
+                continue;
             }
             if (bufferInfo.size > 0) {
                 long ptsUs = bufferInfo.presentationTimeUs;
@@ -300,10 +333,11 @@ public final class H264Decoder {
                 if (bitmapFrameRateGate.shouldRender(ptsUs)) {
                     render(output, ptsUs);
                     bitmapFrameRateGate.rendered(ptsUs);
+                    // 只统计实际转换的帧；闸门跳过的帧单独计数（旧统计把跳过帧算进分母，偏低）。
+                    convertTime.add((android.os.SystemClock.elapsedRealtimeNanos() - outNs) / 1_000_000);
                 } else {
                     suppressedBitmaps.incrementAndGet();
                 }
-                convertTime.add((android.os.SystemClock.elapsedRealtimeNanos() - outNs) / 1_000_000);
                 frameIndex++;
                 lastOutputAtMs = android.os.SystemClock.elapsedRealtime();
                 listener.onFrameRendered(frameIndex, lastLuma);

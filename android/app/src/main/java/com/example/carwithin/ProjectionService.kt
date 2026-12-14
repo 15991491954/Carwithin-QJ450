@@ -151,6 +151,8 @@ internal data class ProjectionState(
     val logPersist: Boolean = true,
     /** 诊断页“实时性能面板”开关，默认关闭；只影响手机界面，不进入仪表画面。数据见 [ProjectionService.perfState]。 */
     val perfPanel: Boolean = false,
+    /** 诊断页“仪表转码方式”（仅赛450 生效，下次开始投屏生效）。 */
+    val transcodeMode: InstrumentTranscodeMode = InstrumentTranscodeMode.AUTO,
     val browserUrl: String? = null,
     val browserSound: Boolean = false,
     val browserScreens: List<String> = emptyList(),
@@ -306,7 +308,13 @@ class ProjectionService : Service() {
     private var easyConnBleLink: EasyConnBleLink? = null
     private var route: P2pController.Route? = null
     private var apRoute = false
-    private var source: CarLifeSession? = null
+    /** Volatile：赛450 显卡转码时编码线程会经 gpuBridge 读取当前 CarLife 会话。 */
+    @Volatile private var source: CarLifeSession? = null
+    /**
+     * 赛450 显卡转码：编码线程 attach/detach 解码 Surface 时同步重建仪表解码器，
+     * detach 返回后解码器已不再写入旧 Surface，编码线程才释放它。
+     */
+    private val gpuBridge = GpuDecodeBridge<Surface> { source?.rebindInstrument() }.also { preview.gpuBridge = it }
     private var output: InstrumentOutput? = null
     private var browser: LanPreviewServer? = null
     @Volatile private var browserAvc: BrowserAvcFeed? = null
@@ -404,6 +412,7 @@ class ProjectionService : Service() {
             it.copy(fps = settings.getInt("fps", DEFAULT_CARLIFE_FPS).takeIf { fps -> fps in carLifeFrameRates } ?: DEFAULT_CARLIFE_FPS,
                 resolutionMode = savedResMode,
                 qjWideCanvas = QjWideCanvas.decode(settings.getString("qj_carlife_wide_canvas", null)),
+                transcodeMode = InstrumentTranscodeMode.decode(settings.getString(InstrumentTranscodeMode.KEY, null)),
                 resolvedCanvasWidth = canvasW,
                 resolvedCanvasHeight = canvasH,
                 model = initialModel, browserScreens = savedBrowserScreens(),
@@ -904,9 +913,14 @@ class ProjectionService : Service() {
                 preset.bitrate(), 0, StreamProfile.Scale.FIT)
         } else preset
         var failed: String? = null
+        val gpuTranscode = !testPattern && usesGpuTranscode(model, settings.transcodeMode)
+        if (model == InstrumentModel.QJ_SAISAI450_5 && !testPattern) {
+            record("仪表转码方式设置：${settings.transcodeMode.title}" + if (gpuTranscode) "（先用显卡，失败自动改用兼容）" else "（CPU 位图）")
+        }
         session = InstrumentOutput(
             this, target, profile, if (testPattern) null else preview, displayArea(model),
             thinkerRideBle = thinkerRideBle,
+            gpuTranscode = gpuTranscode,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -1244,6 +1258,14 @@ class ProjectionService : Service() {
      * 诊断页“实时性能面板”。关闭时不采样、不刷新界面；打开时主线程每秒读一次已有计数，
      * 不进入解码、编码、发帧或写盘路径，也不写日志。
      */
+    /** 诊断页“仪表转码方式”：自动 → 显卡 → 兼容 循环切换；下次开始投屏生效。 */
+    internal fun cycleTranscodeMode() {
+        val next = state.value.transcodeMode.next()
+        settings.edit().putString(InstrumentTranscodeMode.KEY, next.name).apply()
+        mutableState.update { it.copy(transcodeMode = next) }
+        record("仪表转码方式：${next.title}（仅钱江 赛450 5 寸，下次开始投屏生效）")
+    }
+
     internal fun setPerfPanel(enabled: Boolean, persist: Boolean = true) {
         perfPanelEnabled = enabled
         main.removeCallbacks(perfTick)
@@ -1421,6 +1443,7 @@ class ProjectionService : Service() {
             }
             this.width = width
             this.height = height
+            preview.gpuSourceSize = width to height
             val (askedW, askedH) = requestedCanvas
             val honoured = askedW == width && askedH == height
             dispatch {
@@ -1484,15 +1507,14 @@ class ProjectionService : Service() {
                 connectCarLifeSource(host, retryStarterRestart = false)
             } else finishSource(this, reason)
         }
-        override fun onDecoderReady(width: Int, height: Int) = Unit
+        /** 显卡转码：解码器给出的实际画面尺寸，用于计算画面位置（CPU 路径不读取此值）。 */
+        override fun onDecoderReady(width: Int, height: Int) {
+            if (width > 0 && height > 0) preview.gpuSourceSize = width to height
+        }
         override fun onDecoderError(message: String) = dispatch {
             if ((message.contains("输入缓冲区超时") || message.contains("解码器恢复失败")) && instrumentDecoder != null) {
                 record(LogLevel.WARN, "仪表转码暂时停顿，已刷新解码器并等待关键帧恢复 · $message")
-                instrumentDecoder?.release()
-                instrumentDecoder = H264Decoder(this, instrumentDecodeFps)
-                instrumentWaitingForKey = true
-                preview.clear()
-                receiver.execute { requestFrame() }
+                recreateInstrumentDecoder(clearPreview = true)
                 return@dispatch
             }
             stopOutput("仪表转码失败 · " + message)
@@ -1517,11 +1539,36 @@ class ProjectionService : Service() {
         fun enableInstrument(enabled: Boolean) {
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
-            instrumentDecoder = decoderForEnabledOutput(enabled) { H264Decoder(this, instrumentDecodeFps) }
+            instrumentDecoder = decoderForEnabledOutput(enabled) { newInstrumentDecoder() }
             instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
             instrumentWaitingForKey = enabled
             preview.clear()
             if (enabled) receiver.execute { requestFrame() }
+        }
+
+        /** 赛450 显卡转码时解码到编码线程提供的 Surface；否则为原 CPU 位图解码器。 */
+        private fun newInstrumentDecoder(): H264Decoder =
+            gpuBridge.surface?.let { H264Decoder(this, instrumentDecodeFps, it) } ?: H264Decoder(this, instrumentDecodeFps)
+
+        @Synchronized
+        private fun recreateInstrumentDecoder(clearPreview: Boolean) {
+            if (closed || instrumentDecoder == null) return
+            instrumentDecoder?.release()
+            instrumentDecoder = newInstrumentDecoder()
+            instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
+            instrumentWaitingForKey = true
+            if (clearPreview) preview.clear()
+            receiver.execute { requestFrame() }
+        }
+
+        /**
+         * 编码线程 attach/detach 显卡 Surface 时同步调用（持本会话锁，与 onVideoFrame 互斥）：
+         * 解码器改用新 Surface 或改回位图。返回后旧解码器已释放，不再写入旧 Surface。
+         */
+        @Synchronized
+        fun rebindInstrument() {
+            if (closed || instrumentDecoder?.outputSurface === gpuBridge.surface) return
+            recreateInstrumentDecoder(clearPreview = false)
         }
 
         private fun feedInstrument(bytes: ByteArray, key: Boolean) {
@@ -1592,7 +1639,7 @@ class ProjectionService : Service() {
                     val out = it.lastOutputAtMs
                     val age = if (out == 0L) "无" else "${now - out} ms"
                     "，仪表转码 已送 ${it.queuedFrames}/已解 ${it.decodedFrames}，距上次解出 $age，" +
-                        it.drainTimings() + "，位图转换限制 ${instrumentDecodeFps} FPS" + recovery
+                        it.drainTimings() + (if (it.outputSurface != null) "，转码=显卡" else "，位图转换限制 ${instrumentDecodeFps} FPS") + recovery
                 } ?: "，仪表转码未启用")
         }
 
