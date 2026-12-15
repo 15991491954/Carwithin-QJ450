@@ -35,6 +35,12 @@ public final class H264Decoder {
         }
 
         void onDecoderError(String message);
+
+        /** 不中断解码的异常情况（只在首次出现时回调一次），在 feed 的调用线程上回调，由会话写入诊断日志。 */
+        default void onDecoderWarning(String message) {}
+
+        /** 取不到输入缓冲区、解码器已重置并开始等待下一个关键帧时，在 feed 的调用线程上回调。 */
+        default void onInputStarved(int recoveries) {}
     }
 
     private static final int COLOR_FormatYUV420Flexible = 0x7F420888;
@@ -63,7 +69,9 @@ public final class H264Decoder {
 
     /** Diagnostics windows: frame arrival (pts) → decoded output, and YUV→ARGB conversion time. */
     private final com.example.carwithin.LatencyStats decodeLatency = new com.example.carwithin.LatencyStats();
-    private final com.example.carwithin.LatencyStats convertTime = new com.example.carwithin.LatencyStats();
+    private final BitmapConversionStats conversion = new BitmapConversionStats();
+    /** 最近一次 getOutputImage 失败的原因，仅用于首次失败告警。 */
+    private String lastImageFailure = "";
     private final com.example.carwithin.LatencyStats inputWait = new com.example.carwithin.LatencyStats();
     private volatile int inputStarvationRecoveries;
     private final AtomicLong suppressedBitmaps = new AtomicLong();
@@ -79,7 +87,7 @@ public final class H264Decoder {
     public String drainTimings() {
         String conversion = outputSurface != null
             ? "，显卡输出 releaseOutputBuffer " + releaseTime.drain()
-            : "，YUV→位图（仅实际转换帧） " + convertTime.drain() + "，位图闸门跳过 " + suppressedBitmaps.getAndSet(0) + " 帧";
+            : "，" + this.conversion.drain() + "，位图闸门跳过 " + suppressedBitmaps.getAndSet(0) + " 帧";
         String result = "到达→解出 " + decodeLatency.drain() + conversion + "，输入等待 " + inputWait.drain()
             + "，输入饥饿恢复 " + inputStarvationRecoveries + " 次，关键帧等待期间跳过 " + recoveryGate.skippedFrames()
             + " 帧，等待关键帧恢复=" + resetForKeyFrame;
@@ -265,6 +273,7 @@ public final class H264Decoder {
             inputStarvationRecoveries++;
             resetForKeyFrame = true;
             resetCodecAfterInputStarvation();
+            listener.onInputStarved(inputStarvationRecoveries);
             return false;
         }
         if (resetForKeyFrame && !keyFrame) return false;
@@ -331,10 +340,14 @@ public final class H264Decoder {
                 // pts 由调用方填入帧到达时刻（elapsedRealtime µs），差值即“到达→解出”耗时。
                 decodeLatency.add((outNs / 1000 - ptsUs) / 1000);
                 if (bitmapFrameRateGate.shouldRender(ptsUs)) {
-                    render(output, ptsUs);
-                    bitmapFrameRateGate.rendered(ptsUs);
-                    // 只统计实际转换的帧；闸门跳过的帧单独计数（旧统计把跳过帧算进分母，偏低）。
-                    convertTime.add((android.os.SystemClock.elapsedRealtimeNanos() - outNs) / 1_000_000);
+                    if (render(output, ptsUs)) {
+                        bitmapFrameRateGate.rendered(ptsUs);
+                        // 只统计实际转换的帧；闸门跳过的帧单独计数（旧统计把跳过帧算进分母，偏低）。
+                        conversion.onConverted((android.os.SystemClock.elapsedRealtimeNanos() - outNs) / 1_000_000);
+                    } else if (conversion.onImageUnavailable()) {
+                        // 取图失败不推进闸门，下一帧立即重试；只在本解码器首次失败时告警，之后看 5 秒诊断行的“取图失败 N 帧”。
+                        listener.onDecoderWarning("解码器输出取不到 Image（" + lastImageFailure + "），本帧未转换为位图，仪表画面暂不更新");
+                    }
                 } else {
                     suppressedBitmaps.incrementAndGet();
                 }
@@ -346,15 +359,18 @@ public final class H264Decoder {
         }
     }
 
-    /** 把 YUV 输出转成 Bitmap（复用同一个 Bitmap，避免每帧分配）。 */
-    private void render(int index, long ptsUs) {
+    /** 把 YUV 输出转成 Bitmap（复用同一个 Bitmap，避免每帧分配）。取不到 Image 时返回 false。 */
+    private boolean render(int index, long ptsUs) {
         Image image = null;
+        lastImageFailure = "";
         try {
             image = codec.getOutputImage(index);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastImageFailure = t.toString();
         }
         if (image == null) {
-            return;
+            if (lastImageFailure.isEmpty()) lastImageFailure = "getOutputImage 返回 null";
+            return false;
         }
         try {
             android.graphics.Rect crop = image.getCropRect();
@@ -394,6 +410,7 @@ public final class H264Decoder {
             lastLuma = (int) (sumY / (long) (w * h));
             bitmap.setPixels(argb, 0, w, 0, 0, w, h);
             listener.onBitmap(bitmap, ptsUs);
+            return true;
         } finally {
             image.close();
         }

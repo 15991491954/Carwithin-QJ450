@@ -88,6 +88,36 @@ class GpuTranscodeTest {
     }
 
     @Test
+    fun replacedFrameCountTracksUnsubmittedFreshPicturesAcrossWindows() {
+        val c = LatestFrameCounter()
+        c.onFrameAvailable()
+        c.latched(c.take(), true) // The first window ends while this picture is still pending.
+        assertEquals(1, c.drainLatched())
+        assertEquals(0, c.drainReplaced())
+
+        c.onFrameAvailable()
+        c.latched(c.take(), true) // This picture truly replaces the still-pending first picture.
+        assertEquals(1, c.drainLatched())
+        assertEquals(1, c.drainReplaced())
+
+        c.submitted(true) // Only the newest pending picture is sent to the encoder.
+        assertEquals(0, c.drainReplaced())
+        assertEquals(1, c.totalReplaced())
+    }
+
+    @Test
+    fun repeatedTimestampDoesNotReplacePendingFreshPicture() {
+        val c = LatestFrameCounter()
+        c.onFrameAvailable()
+        c.latched(c.take(), true)
+        c.onFrameAvailable()
+        c.latched(c.take(), false)
+        assertEquals(0, c.drainReplaced())
+        c.submitted(true)
+        assertEquals(0, c.totalReplaced())
+    }
+
+    @Test
     fun bridgeNotifiesAttachAndDetach() {
         val events = mutableListOf<String?>()
         val bridge = GpuDecodeBridge<String> { events += it }
@@ -107,5 +137,45 @@ class GpuTranscodeTest {
         bridge.detach("s1")
         assertEquals("s2", bridge.surface)
         assertEquals(listOf("s1", "s2"), events)
+    }
+
+    @Test
+    fun bridgeReportsDecoderFailureOnceForCurrentSurface() {
+        val bridge = GpuDecodeBridge<String> { }
+        bridge.attach("s1")
+        assertTrue(bridge.reportFailure("s1", "configure failed"))
+        assertEquals("configure failed", bridge.takeFailure())
+        assertNull(bridge.takeFailure())
+    }
+
+    @Test
+    fun bridgeDropsFailureForWithdrawnSurface() {
+        val bridge = GpuDecodeBridge<String> { }
+        bridge.attach("s1")
+        bridge.detach("s1")
+        assertFalse(bridge.reportFailure("s1", "late"))
+        assertNull(bridge.takeFailure())
+    }
+
+    @Test
+    fun attachingNewSurfaceClearsOldFailure() {
+        val bridge = GpuDecodeBridge<String> { }
+        bridge.attach("s1")
+        bridge.reportFailure("s1", "old")
+        bridge.attach("s2")
+        assertNull(bridge.takeFailure())
+    }
+
+    @Test
+    fun newPictureCountFollowsSubmissionsNotLatches() {
+        val c = LatestFrameCounter()
+        repeat(600) { c.onFrameAvailable(); c.latched(c.take(), true) }
+        repeat(304) { c.submitted(true) }
+        repeat(50) { c.submitted(false) }
+        assertEquals(600, c.totalLatched())
+        assertEquals(304, c.totalSubmitted())
+        assertEquals(304, c.drainSubmitted())
+        assertEquals(0, c.drainSubmitted())
+        assertEquals(304, c.totalSubmitted())
     }
 }

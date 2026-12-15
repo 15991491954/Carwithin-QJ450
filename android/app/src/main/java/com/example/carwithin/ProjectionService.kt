@@ -1422,11 +1422,11 @@ class ProjectionService : Service() {
         private var lastReceived = 0L
         private var lastRendered = 0L
         private var lastRequested = 0L
-        private var width = requestedWidth
-        private var height = requestedHeight
+        /** CarLife 协商的画布尺寸。CMD 读线程写、接收线程读，成对存放避免重新协商时读到新宽旧高。 */
+        @Volatile private var canvas = requestedWidth to requestedHeight
         private var lastPts = 0L
         private var lastReport = 0L
-        private var closed = false
+        @Volatile private var closed = false
         @Volatile var hasPicture = false
             private set
 
@@ -1435,14 +1435,21 @@ class ProjectionService : Service() {
             record(message)
         }
 
-        @Synchronized
+        /**
+         * CarLifeLink 在 CMD 读线程上持 link 锁调用本方法，这里不能取会话锁：
+         * close() 持会话锁调用 link.stop()，后者需要 link 锁。
+         */
         override fun onVideoInit(width: Int, height: Int, fps: Int) {
+            if (closed) {
+                // 停止与握手交叠的时间窗：会话已关闭，dispatch 会被丢弃，所以直接写日志。
+                record(LogLevel.INFO, "CarLife 画布协商（${width}×${height}）在会话关闭后到达，已忽略")
+                return
+            }
             if (width !in 16..3840 || height !in 16..2160) {
                 dispatch { finishSource(this, "收到不支持的 CarLife 画布 " + width + "×" + height) }
                 return
             }
-            this.width = width
-            this.height = height
+            canvas = width to height
             preview.gpuSourceSize = width to height
             val (askedW, askedH) = requestedCanvas
             val honoured = askedW == width && askedH == height
@@ -1457,6 +1464,7 @@ class ProjectionService : Service() {
         @Synchronized
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) {
             if (closed) return
+            val (width, height) = canvas
             try {
                 val bytes = Avc.annexB(data)
                 lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
@@ -1487,9 +1495,12 @@ class ProjectionService : Service() {
                     }
                 }
                 browserAvc?.offer(bytes, key, sps, pps, width, height, lastPts)
-                surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
-                feedInstrument(bytes, key)
-                report()
+                surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)?.let { error ->
+                    // 停用后 feed 直接返回 null，这条日志每个预览 Surface 最多 3 条。
+                    dispatch { record(LogLevel.WARN, "手机预览解码失败，仪表投屏继续 · $error") }
+                }
+                feedInstrument(bytes, key, width, height)
+                report(width, height)
             } catch (error: Exception) {
                 dispatch { finishSource(this, "CarLife 视频格式异常 · " + error.message) }
             }
@@ -1511,14 +1522,23 @@ class ProjectionService : Service() {
         override fun onDecoderReady(width: Int, height: Int) {
             if (width > 0 && height > 0) preview.gpuSourceSize = width to height
         }
-        override fun onDecoderError(message: String) = dispatch {
-            if ((message.contains("输入缓冲区超时") || message.contains("解码器恢复失败")) && instrumentDecoder != null) {
-                record(LogLevel.WARN, "仪表转码暂时停顿，已刷新解码器并等待关键帧恢复 · $message")
-                recreateInstrumentDecoder(clearPreview = true)
-                return@dispatch
+        override fun onDecoderError(message: String) {
+            // H264Decoder 在 CarLife 接收线程上、持会话锁时回调，instrumentDecoder 就是出错的解码器。
+            val decoder = instrumentDecoder
+            val surface = decoder?.outputSurface
+            val progress = decoder?.let { "已送 ${it.queuedFrames}/已解 ${it.decodedFrames}" } ?: "解码器已释放"
+            if (surface != null) {
+                val accepted = gpuBridge.reportFailure(surface, message)
+                dispatch {
+                    record(LogLevel.WARN, "仪表显卡解码器失败（$progress），" +
+                        (if (accepted) "等待编码线程退回兼容方式" else "显卡 Surface 已撤回或已有待处理的失败，本次不再登记") + " · $message")
+                }
+                return
             }
-            stopOutput("仪表转码失败 · " + message)
-            record(message)
+            dispatch {
+                record(LogLevel.ERROR, "仪表位图解码器失败（$progress），停止仪表输出 · $message")
+                stopOutput("仪表转码失败 · " + message)
+            }
         }
 
         override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
@@ -1526,9 +1546,24 @@ class ProjectionService : Service() {
         override fun onBitmap(bitmap: Bitmap, ptsUs: Long) = preview.update(bitmap, ptsUs * 1000)
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 
+        private val keyFrameRecovery = KeyFrameRecovery()
+
+        /** H264Decoder.feed 内部、持会话锁时回调：解码器已重置，之后丢弃非关键帧直到下一个 IDR。 */
+        override fun onInputStarved(recoveries: Int) {
+            keyFrameRecovery.onStarved(SystemClock.elapsedRealtime())
+            val mode = if (instrumentDecoder?.outputSurface != null) "显卡" else "兼容"
+            dispatch { record(LogLevel.WARN, "仪表解码器输入饥饿（第 $recoveries 次，转码=$mode），已重置并等待关键帧") }
+        }
+
+        override fun onDecoderWarning(message: String) {
+            dispatch { record(LogLevel.WARN, "仪表解码器 · $message") }
+        }
+
         @Synchronized
         fun attach(surface: Surface?) {
-            if (!closed) surfaceDecoder.attach(surface)
+            if (!closed && surfaceDecoder.attach(surface)) {
+                dispatch { record(LogLevel.INFO, "手机预览画面已更换，预览解码从停用状态恢复") }
+            }
         }
 
         fun requestFrame() {
@@ -1539,6 +1574,7 @@ class ProjectionService : Service() {
         fun enableInstrument(enabled: Boolean) {
             if ((instrumentDecoder != null) == enabled) return
             instrumentDecoder?.release()
+            keyFrameRecovery.reset()
             instrumentDecoder = decoderForEnabledOutput(enabled) { newInstrumentDecoder() }
             instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
             instrumentWaitingForKey = enabled
@@ -1573,8 +1609,12 @@ class ProjectionService : Service() {
             recreateInstrumentDecoder(clearPreview = true)
         }
 
-        private fun feedInstrument(bytes: ByteArray, key: Boolean) {
+        private fun feedInstrument(bytes: ByteArray, key: Boolean, width: Int, height: Int) {
             val decoder = instrumentDecoder ?: return
+            // 饥饿回调发生在 decoder.feed 内部，所以引发饥饿的那一帧不会被当作恢复用的关键帧。
+            if (key) keyFrameRecovery.onKeyFrame(SystemClock.elapsedRealtime())?.let {
+                dispatch { record(LogLevel.INFO, "饥饿后等到关键帧 ${it.waitedMs} ms，期间主动请求 ${it.requests} 次") }
+            }
             var frame = bytes
             if (instrumentWaitingForKey) {
                 if (!key) return
@@ -1586,7 +1626,7 @@ class ProjectionService : Service() {
             decoder.feed(frame, 0, frame.size, lastPts, width, height)
         }
 
-        private fun report() {
+        private fun report(width: Int, height: Int) {
             val now = SystemClock.elapsedRealtime()
             if (lastReport == 0L) {
                 lastReport = now
@@ -1651,14 +1691,21 @@ class ProjectionService : Service() {
 
         @Synchronized
         fun close() {
+            val started = SystemClock.elapsedRealtime()
             closed = true
             link.stop()
+            val linkStopped = SystemClock.elapsedRealtime()
             mediaAudio.close()
             navigationAudio.close()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
             preview.clear()
+            val total = SystemClock.elapsedRealtime() - started
+            val stopMs = linkStopped - started
+            // 停止卡顿定位：link.stop() 需要 link 锁，耗时长说明 CMD 读线程持锁未放。
+            record(if (total >= 500) LogLevel.WARN else LogLevel.INFO,
+                "CarLife 会话已关闭，耗时 $total ms（其中断开链路 $stopMs ms，已收 $received 帧）")
         }
     }
 

@@ -142,8 +142,16 @@ final class TailingConnection implements AutoCloseable {
             }
             Thread.sleep(50);
         }
-        if(cancelled) throw new IOException(brand()+"会话已取消");
-        check();listener.ok(brand()+"投屏会话", "已就绪：TCP"+videoPort()+"，等待仪表逐帧请求");
+        IOException startupProblem=startupProblem(failure,cancelled,closed,brand(),profile.qianjiang());
+        if(startupProblem!=null) throw startupProblem;
+        listener.ok(brand()+"投屏会话", "已就绪：TCP"+videoPort()+"，等待仪表逐帧请求");
+    }
+    /** 启动等待后的结果。钱江必须优先暴露通道失败，其他 profile 保留原有取消优先级。 */
+    static IOException startupProblem(IOException failure,boolean cancelled,boolean closed,String brand,boolean qianjiang) {
+        if(qianjiang && failure!=null) return failure;
+        if(cancelled) return new IOException(brand+"会话已取消");
+        if(failure!=null) return failure;
+        return closed?new IOException(brand+"会话已停止"):null;
     }
     /** 会话被停止时立即退出启动等待，避免旧会话继续占用 10920/10921/10922。 */
     static boolean shouldAbortSessionWait(boolean closed,boolean cancelled) { return closed||cancelled; }
@@ -1217,7 +1225,17 @@ final class TailingConnection implements AutoCloseable {
         if(!profile.easyConn() && !closed && control!=null)try{sendControl(control,0x20590,"{\"control\":0}");}
         catch(IOException ignored){}
     }
-    private void check()throws IOException {if(failure!=null)throw failure;if(closed)throw new IOException(brand()+"会话已停止");}
+    /** Failure from an EasyConn reader takes precedence over the closed state. */
+    static IOException sessionProblem(IOException failure,boolean closed,String brand) {
+        if(failure!=null) return failure;
+        return closed?new IOException(brand+"会话已停止"):null;
+    }
+    private void check()throws IOException {IOException problem=sessionProblem(failure,closed,brand());if(problem!=null)throw problem;}
+    static boolean shouldCheckEncoderHealth(boolean qianjiang,boolean hasConnection) {
+        return qianjiang && hasConnection;
+    }
+    /** Called by the QJ450 encoder loop even before the first frame is available. */
+    void checkHealth()throws IOException {check();}
     private void fail(Exception e){if(!closed){failure=e instanceof IOException?(IOException)e:new IOException(e);close();}}
     @Override public void close(){
         cancelled=true;closed=true;

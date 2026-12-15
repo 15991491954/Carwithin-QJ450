@@ -343,14 +343,12 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, OUTPUT, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, COFFEE, THANKS, SUPPORT_INFO, FULLSCREEN }
+    private enum class Page { HOME, SETTINGS, OUTPUT, VEHICLES, VEHICLE_NAME, BATTERY, BATTERY_DEVICE, BATTERY_SUPPORT, BATTERY_CARD, BATTERY_FIELDS, BATTERY_RECORDS, BATTERY_DETAILS, SOUND, ABOUT, HISTORY, DIAGNOSTICS, THANKS, SUPPORT_INFO, FULLSCREEN }
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
         var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
-        var coffeeFromSettings by rememberSaveable { mutableStateOf(false) }
-        var supportRoot by rememberSaveable { mutableStateOf(Page.COFFEE) }
         fun showOutput(parent: Page) {
             outputParent = parent
             page = Page.OUTPUT
@@ -360,10 +358,8 @@ class MainActivity : ComponentActivity() {
             Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
             Page.SETTINGS, Page.FULLSCREEN -> 1
             Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> 2
-            Page.COFFEE, Page.THANKS -> (if (supportRoot == Page.THANKS) 3 else 2) + if (destination == supportRoot) 0 else 1
-            Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY -> 3
-            Page.BATTERY_FIELDS -> 4
-            Page.SUPPORT_INFO -> if (supportRoot == Page.COFFEE) 3 else 5
+            Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS, Page.HISTORY, Page.THANKS -> 3
+            Page.BATTERY_FIELDS, Page.SUPPORT_INFO -> 4
         }
         var checking by remember { mutableStateOf(false) }
         var result by remember { mutableStateOf<UpdateResult?>(null) }
@@ -442,10 +438,8 @@ class MainActivity : ComponentActivity() {
                 Page.ABOUT, Page.DIAGNOSTICS, Page.VEHICLES, Page.VEHICLE_NAME, Page.BATTERY, Page.SOUND -> Page.SETTINGS
                 Page.BATTERY_FIELDS -> Page.BATTERY_CARD
                 Page.BATTERY_DEVICE, Page.BATTERY_SUPPORT, Page.BATTERY_CARD, Page.BATTERY_RECORDS, Page.BATTERY_DETAILS -> Page.BATTERY
-                Page.HISTORY -> Page.ABOUT
-                Page.SUPPORT_INFO -> supportRoot
-                Page.COFFEE, Page.THANKS -> if (page != supportRoot) supportRoot
-                    else if (supportRoot == Page.THANKS) Page.ABOUT else Page.SETTINGS
+                Page.HISTORY, Page.THANKS -> Page.ABOUT
+                Page.SUPPORT_INFO -> Page.THANKS
                 Page.OUTPUT -> outputParent
                 else -> Page.HOME
             }
@@ -526,7 +520,6 @@ class MainActivity : ComponentActivity() {
                             Page.ABOUT -> "关于"
                             Page.HISTORY -> "版本记录"
                             Page.DIAGNOSTICS -> "诊断与实验"
-                            Page.COFFEE -> "请我喝杯咖啡"
                             Page.THANKS -> "赞赏与支持"
                             Page.SUPPORT_INFO -> "名单说明"
                             Page.FULLSCREEN -> "CarLife"
@@ -543,7 +536,7 @@ class MainActivity : ComponentActivity() {
                                 Modifier.align(Alignment.CenterEnd)) { page = Page.SETTINGS }
                             Page.SETTINGS -> NavigationButton(Icons.Outlined.Check, "完成",
                                 Modifier.align(Alignment.CenterEnd), primary = true, onClick = ::back)
-                            Page.COFFEE, Page.THANKS -> NavigationButton(Icons.Outlined.Info, "名单说明",
+                            Page.THANKS -> NavigationButton(Icons.Outlined.Info, "名单说明",
                                 Modifier.align(Alignment.CenterEnd)) { page = Page.SUPPORT_INFO }
                             else -> Unit
                         }
@@ -563,11 +556,8 @@ class MainActivity : ComponentActivity() {
                     label = "CarWithin page transition",
                 ) { visiblePage ->
                     pageState.SaveableStateProvider(visiblePage.name) {
-                        if (visiblePage == Page.COFFEE || visiblePage == Page.THANKS) {
-                            SupportContent(
-                                coffee = visiblePage == Page.COFFEE,
-                                autoOpenAlipay = page == Page.COFFEE && visiblePage == page && coffeeFromSettings,
-                            )
+                        if (visiblePage == Page.THANKS) {
+                            SupportContent()
                             return@SaveableStateProvider
                         }
                         Column(
@@ -751,12 +741,6 @@ class MainActivity : ComponentActivity() {
                                     Group("支持") {
                                         Setting(Icons.Outlined.FavoriteBorder, Red, "关注作者", "抖音", external = true) { open("https://v.douyin.com/x64M2NbYj0A/") }
                                         Rule()
-                                        Setting(ImageVector.vectorResource(R.drawable.ic_support_coffee), Orange, "请我喝杯咖啡", "支付宝") {
-                                            supportRoot = Page.COFFEE
-                                            coffeeFromSettings = true
-                                            page = Page.COFFEE
-                                        }
-                                        Rule()
                                         Setting(Icons.Outlined.Build, Indigo, "诊断与实验") { page = Page.DIAGNOSTICS }
                                         Rule()
                                         Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
@@ -787,11 +771,7 @@ class MainActivity : ComponentActivity() {
                                             Rule()
                                             Setting(Icons.Outlined.DateRange, Purple, "版本记录", chevron = false) { page = Page.HISTORY }
                                             Rule()
-                                            Setting(Icons.Outlined.FavoriteBorder, Orange, "赞赏与支持") {
-                                                supportRoot = Page.THANKS
-                                                coffeeFromSettings = false
-                                                page = Page.THANKS
-                                            }
+                                            Setting(Icons.Outlined.FavoriteBorder, Orange, "赞赏与支持") { page = Page.THANKS }
                                         }
                                         Text("Copyright © 2026 xmz28", Modifier.padding(horizontal = 18.dp),
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -890,7 +870,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
-                                Page.COFFEE, Page.THANKS -> Unit
+                                Page.THANKS -> Unit
                                 Page.SUPPORT_INFO -> SupportInfo()
                                 Page.FULLSCREEN -> Unit
                             }

@@ -68,6 +68,8 @@ public final class MirrorSession {
             void attach(android.view.Surface surface);
             /** 撤回 Surface；返回时解码器已不再使用它。 */
             void detach(android.view.Surface surface);
+            /** 仪表解码器在显卡 Surface 上的失败说明，读出后清空。null 表示没有失败。 */
+            default String takeDecoderFailure() { return null; }
             /** {来源宽, 来源高, 显示区域 左, 上, 右, 下}（已按画布限定）；来源尺寸未知时为 null。 */
             int[] layout(int canvasWidth, int canvasHeight);
             /** 电池卡片版本，变化时编码线程调用 card() 重新上传纹理。 */
@@ -313,9 +315,13 @@ public final class MirrorSession {
                 if(zx!=null) zx.checkHealth();
                 if(thinker!=null) thinker.checkHealth();
                 if(sq!=null) sq.checkHealth();
+                if(TailingConnection.shouldCheckEncoderHealth(qianjiang,pxc!=null)) pxc.checkHealth();
                 // 显卡转码：每轮都取出已到达的解码帧（只留最新一帧），避免解码器输出缓冲被占满。
                 if(gpuTarget!=null) {
-                    try{if(gpuTarget.latch())gpuFresh=true;}catch(RuntimeException e){gpuFailure=e;}
+                    // 仪表解码器（CarLife 接收线程）在显卡 Surface 上失败时经 bridge 登记，这里读到后走同一退回流程。
+                    String decoderFailure=gpuFailure==null?gpuFrames.takeDecoderFailure():null;
+                    if(decoderFailure!=null) gpuFailure=new IllegalStateException("仪表解码器："+decoderFailure);
+                    if(gpuFailure==null) try{if(gpuTarget.latch())gpuFresh=true;}catch(RuntimeException e){gpuFailure=e;}
                 }
                 if(gpuFailure==null && (kcpRef==null || kcpRef.waitSnd()<256) && inFlight.size()<2 &&
                     FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,gpuTarget!=null?gpuFresh:source.hasFreshFrame(),fps)) {
@@ -359,14 +365,14 @@ public final class MirrorSession {
                             ready=gpuTarget.latchedAtNs();freshPicture=gpuFresh;
                         } else {captured=source.captureStartedNs();ready=source.readyNs();freshPicture=source.freshFrame();}
                         inFlight.put(pts,new Pending(captured>0?captured:drawStartedNs,ready>0?ready:drawStartedNs,drawStartedNs,queuedNs,freshPicture,captured));submitted++;
-                        if(gpuTarget!=null)gpuFresh=false;else source.submitted();
+                        if(gpuTarget!=null){gpuTarget.frames.submitted(gpuFresh);gpuFresh=false;}else source.submitted();
                         lastSubmittedAt=now;
                         nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
                     }
                 }
                 if(gpuFailure!=null) {
                     // 运行中出错：撤回 Surface（CarLife 会话改回位图解码器）、释放显卡资源，之后走原位图路径继续投屏。
-                    listener.log("显卡转码不可用（运行中："+exceptionChain(gpuFailure)+"），本次投屏改用兼容方式");
+                    listener.log("显卡转码不可用（运行中："+exceptionChain(gpuFailure)+"），本次投屏改用兼容方式；此前已编码 "+frames+" 帧，显卡送入编码新画面 "+gpuTarget.frames.totalSubmitted()+" 次");
                     try{gpuFrames.detach(gpuTarget.surface());}catch(RuntimeException ignored){}
                     try{gpuTarget.close();}catch(RuntimeException ignored){}
                     gpu.resetState();
@@ -460,11 +466,15 @@ public final class MirrorSession {
                         +"；编码+入队 "+latCodec.drain()+"；CarLife到达→进入发送队列 "+latPhone.drain()+"；"+pxc.pullDiagnostics());
                     String layout=gpuTarget!=null?gpuLayoutText:source.layout();
                     if(!layout.isEmpty() && !layout.equals(lastLayout)){lastLayout=layout;listener.log("EasyConn 画面布局："+layout);}
-                    if(gpuTarget!=null)listener.log("显卡转码（近5秒）：取到新画面 "+gpuTarget.frames.drainLatched()+" 次，丢弃旧帧 "+gpuTarget.frames.drainDropped()+
-                        " 帧；取帧 "+gpuTarget.latchTime.drain()+"；绘制+交换 "+gpuTarget.drawTime.drain());
+                    if(gpuTarget!=null) {
+                        long latched=gpuTarget.frames.drainLatched(),sentToEncoder=gpuTarget.frames.drainSubmitted(),replaced=gpuTarget.frames.drainReplaced();
+                        listener.log("显卡转码（近5秒）：取到新画面 "+latched+" 次，送入编码 "+sentToEncoder+" 次，实际被后续新画面替代 "+replaced+
+                            " 帧，取帧时跳过解码输出 "+gpuTarget.frames.drainDropped()+" 帧；取帧 "+gpuTarget.latchTime.drain()+"；绘制+交换 "+gpuTarget.drawTime.drain());
+                    }
                     lastVideoReportAt=now;lastVideoSource=sourceFrames;lastVideoFrames=frames;nextVideoReport=now+5000;
                 }
-                long fresh=gpuTarget!=null?gpuTarget.frames.totalLatched():source.freshFrames();
+                // 显卡模式按实际送入编码的新画面计数，与 CPU 路径 VideoPreview.updates 口径一致。
+                long fresh=gpuTarget!=null?gpuTarget.frames.totalSubmitted():source.freshFrames();
                 sourceFrames=Math.max(sourceFrames,fresh<0?submitted:fresh+(gpuTarget!=null?0:sourceOffset));
                 if(kcpRef!=null && video!=null) {
                     for(int n=0;n<16;n++) {
@@ -493,7 +503,7 @@ public final class MirrorSession {
                     long elapsed=Math.max(1,now-lastStatsAt);
                     String rates=String.format(Locale.US,"来源 %.1f FPS · 编码 %.1f FPS",(sourceFrames-lastSourceFrames)*1000.0/elapsed,(frames-lastEncodedFrames)*1000.0/elapsed);
                     listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(tcp?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
-                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
+                        (self?"未发送网络数据":zeeho?InstrumentStatsText.easyConn(qianjiang,packets[0],qianjiang&&pxc!=null?pxc.instrumentFramesSent():0):sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
                     listener.log("FPS："+rates+"，目标 "+fps+" FPS");
                     // 钱江拉帧模式下 sendAvc 只入队、立即返回，packets 是入队数，实际写给仪表的帧数要从连接读取；
                     // 其他 TCP 路径（含极核、其他 EasyConn）sendAvc 写完才返回，packets 即实际发送帧数；RTP 按编码帧计。

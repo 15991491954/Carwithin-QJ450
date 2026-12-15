@@ -206,6 +206,7 @@ internal class VideoPreview {
 
             override fun attach(surface: android.view.Surface) { gpuBridge?.attach(surface) }
             override fun detach(surface: android.view.Surface) { gpuBridge?.detach(surface) }
+            override fun takeDecoderFailure(): String? = gpuBridge?.takeFailure()
             override fun profile() = profile
 
             override fun layout(canvasWidth: Int, canvasHeight: Int): IntArray? {

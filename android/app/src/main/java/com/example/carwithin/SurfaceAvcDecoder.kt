@@ -13,8 +13,10 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
     private var codec: MediaCodec? = null
     @Volatile private var activeDecoder: MediaCodec? = null
     private val rendered = AtomicLong()
+    private val failures = PreviewDecodeFailures()
     val framesRendered: Long get() = rendered.get()
-    val needsKeyFrame: Boolean get() = surface?.isValid == true && codec == null
+    /** 停用后不再请求关键帧，避免每 3 秒重发 HU_VIDEO_START。 */
+    val needsKeyFrame: Boolean get() = surface?.isValid == true && codec == null && !failures.disabled
     var dropped = 0L
         private set
     var width = 0
@@ -22,13 +24,28 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
     var height = 0
         private set
 
-    fun attach(next: Surface?) {
-        if (next === surface) return
+    /** 返回 true 表示预览解码此前因连续失败已停用，这次换上了新 Surface 并恢复。传 null 只关闭解码器，不恢复。 */
+    fun attach(next: Surface?): Boolean {
+        if (next === surface) return false
         closeCodec()
         surface = next
+        return failures.onSurfaceChanged(hasSurface = next != null)
     }
 
-    fun feed(data: ByteArray, key: Boolean, sps: ByteArray?, pps: ByteArray?, pts: Long, w: Int, h: Int) {
+    /** 返回 null 表示正常。预览出错时只关闭预览解码器并返回错误说明，异常不向外传出，仪表输出不受影响。 */
+    fun feed(data: ByteArray, key: Boolean, sps: ByteArray?, pps: ByteArray?, pts: Long, w: Int, h: Int): String? {
+        if (failures.disabled) return null
+        return try {
+            feedOrThrow(data, key, sps, pps, pts, w, h)
+            null
+        } catch (failure: Exception) {
+            closeCodec()
+            val stopped = failures.onFailure()
+            "$failure（连续第 ${failures.consecutive} 次" + (if (stopped) "，预览解码已停用，换新预览画面后恢复）" else "）")
+        }
+    }
+
+    private fun feedOrThrow(data: ByteArray, key: Boolean, sps: ByteArray?, pps: ByteArray?, pts: Long, w: Int, h: Int) {
         val output = surface?.takeIf { it.isValid } ?: return
         if (codec == null) {
             if (!key || sps == null || pps == null) return
@@ -65,6 +82,7 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
         check(buffer.remaining() >= data.size) { "CarLife 视频帧大于解码缓冲区" }
         buffer.put(data)
         decoder.queueInputBuffer(index, 0, data.size, pts, 0)
+        failures.onSuccess()
         drain(decoder)
     }
 
