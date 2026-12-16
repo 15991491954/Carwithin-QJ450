@@ -7,6 +7,55 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CarLifeAudioTest {
+    @Test fun musicPrimesSmallPacketsAndRebuffersAfterInputStops() {
+        val audio = CarLifeAudio(null, navigation = false, qj450 = true)
+        try {
+            audio.configure(16000, 1, 16)
+            audio.accept(ByteArray(320), false)
+            val player = field(audio, "track")
+            val track = field(player, "track") as android.media.AudioTrack
+            Thread.sleep(40)
+            assertEquals("music started before its prebuffer", android.media.AudioTrack.PLAYSTATE_STOPPED, track.playState)
+            awaitCondition { track.playbackHeadPosition >= 160 }
+            awaitCondition { track.playState == android.media.AudioTrack.PLAYSTATE_STOPPED }
+            audio.accept(ByteArray(320), false)
+            Thread.sleep(40)
+            assertEquals("music resumed without priming", android.media.AudioTrack.PLAYSTATE_STOPPED, track.playState)
+            audio.accept(ByteArray(4480), false)
+            awaitCondition { track.playbackHeadPosition >= 2400 }
+            org.junit.Assert.assertSame(player, field(audio, "track"))
+        } finally { audio.close() }
+    }
+
+    @Test fun largeMusicPacketDoesNotBlockBeforePlaybackStarts() {
+        val audio = CarLifeAudio(null, navigation = false, qj450 = true)
+        try {
+            audio.configure(16000, 1, 16)
+            audio.accept(ByteArray(64000), false)
+            val player = field(audio, "track")
+            val track = field(player, "track") as android.media.AudioTrack
+            awaitCondition { track.playbackHeadPosition >= 32000 }
+        } finally { audio.close() }
+    }
+
+    @Test fun pauseCancelsMusicWhileWaitingForItsPrebuffer() {
+        val audio = CarLifeAudio(null, navigation = false, qj450 = true)
+        try {
+            audio.configure(16000, 1, 16)
+            audio.accept(ByteArray(320), false)
+            val worker = field(field(audio, "track"), "worker") as Thread
+            audio.pause()
+            worker.join(1000)
+            org.junit.Assert.assertFalse(worker.isAlive)
+        } finally { audio.close() }
+    }
+
+    private fun awaitCondition(condition: () -> Boolean) {
+        val until = android.os.SystemClock.elapsedRealtime() + 4000
+        while (!condition() && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(5)
+        org.junit.Assert.assertTrue("audio condition timed out", condition())
+    }
+
     @Test fun repeatedFormatBeforeNextPacketPreservesFinishingPrompt() {
         val audio = CarLifeAudio(null, navigation = true, qj450 = true)
         try {
