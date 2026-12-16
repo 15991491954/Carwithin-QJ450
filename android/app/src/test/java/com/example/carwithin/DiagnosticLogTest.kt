@@ -38,6 +38,10 @@ class DiagnosticLogTest {
         assertEquals(LogLevel.ERROR, LogLevel.of("TCP 10920 被占用，请退出官方App投屏后重试"))
         assertEquals(LogLevel.WARN, LogLevel.of("拒绝来源 192.168.1.7"))
         assertEquals(LogLevel.INFO, LogLevel.of("CarLife 已协商 848×480"))
+        assertEquals(LogLevel.WARN, LogLevel.of("显卡转码不可用（运行中：Surface 失效），本次投屏改用兼容方式"))
+        assertEquals(LogLevel.WARN, LogLevel.of("仪表转码方式设置：自动（先用显卡，失败自动改用兼容）"))
+        assertEquals(LogLevel.INFO, LogLevel.of("YUV→位图（仅实际转换帧） 0 帧，取图失败 0 帧"))
+        assertEquals(LogLevel.WARN, LogLevel.of("YUV→位图（仅实际转换帧） 80 ms，取图失败 2 帧"))
     }
 
     @Test

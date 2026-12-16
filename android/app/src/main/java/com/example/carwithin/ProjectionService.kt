@@ -965,7 +965,7 @@ class ProjectionService : Service() {
             },
             onLog = { message ->
                 main.post {
-                    if (output === session && message.contains("失败")) failed = message
+                    if (output === session) finalInstrumentFailure(message)?.let { failed = it }
                     // 会话停止后的收尾日志（结束统计、失败原因）也要写入，便于排查断开。
                     record(message)
                 }
