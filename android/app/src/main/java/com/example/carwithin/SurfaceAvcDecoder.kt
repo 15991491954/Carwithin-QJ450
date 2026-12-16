@@ -39,9 +39,12 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
             feedOrThrow(data, key, sps, pps, pts, w, h)
             null
         } catch (failure: Exception) {
-            closeCodec()
+            val cleanupFailures = releaseCodec()
             val stopped = failures.onFailure()
-            "$failure（连续第 ${failures.consecutive} 次" + (if (stopped) "，预览解码已停用，换新预览画面后恢复）" else "）")
+            val cleanupDetail = cleanupFailures.takeIf { it.isNotEmpty() }
+                ?.joinToString(prefix = "；预览解码器清理异常：") { it.toString() }
+                .orEmpty()
+            "$failure$cleanupDetail（连续第 ${failures.consecutive} 次" + (if (stopped) "，预览解码已停用，换新预览画面后恢复）" else "）")
         }
     }
 
@@ -65,7 +68,9 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
                 width = w
                 height = h
             } catch (failure: Exception) {
-                decoder.release()
+                cleanupPreviewCodec(stop = {}, release = { decoder.release() })
+                    .filter { it !== failure }
+                    .forEach(failure::addSuppressed)
                 throw failure
             }
         }
@@ -106,11 +111,12 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
         return format.getInteger(end) + 1 - if (format.containsKey(start)) format.getInteger(start) else 0
     }
 
-    fun closeCodec() {
-        val decoder = codec ?: return
+    fun closeCodec() { releaseCodec() }
+
+    private fun releaseCodec(): List<Throwable> {
+        val decoder = codec ?: return emptyList()
         codec = null
         activeDecoder = null
-        runCatching { decoder.stop() }
-        decoder.release()
+        return cleanupPreviewCodec(stop = { decoder.stop() }, release = { decoder.release() })
     }
 }
