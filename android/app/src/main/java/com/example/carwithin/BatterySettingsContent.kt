@@ -39,10 +39,7 @@ internal fun BatteryOverview(service: ProjectionService, toggle: (Boolean) -> Un
         BatteryDivider()
         Setting(Icons.Outlined.Search, batteryBlue, "连接设备", saved?.name ?: "未选择", onClick = device)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Group("实时电池") { BatteryMetrics(frame.reading.takeIf { enabled }) }
-        BatteryNote("仅显示近期有效数据。数据过期后显示 --。")
-    }
+    if (enabled && frame.reading != null) Group("实时电池") { BatteryMetrics(frame.reading) }
     Group("显示与记录") {
         val protocol = saved?.protocol?.let { key -> ReadOnlyBms.entries.firstOrNull { it.name == key }?.title }
         Setting(Icons.Outlined.Info, batteryBlue, "板型与支持范围",
@@ -179,12 +176,12 @@ internal fun BatterySupportSettings(service: ProjectionService) {
 @Composable
 internal fun BatteryDetailSettings(service: ProjectionService) {
     val frame by service.batteryCard.frame.collectAsState()
-    Group("实时电池") { BatteryMetrics(frame.reading) }
     val reading = frame.reading
     if (reading == null) {
-        BatteryNote("暂无实时读数")
+        Group("实时电池") { BatteryNote("暂无实时读数") }
         return
     }
+    Group("实时电池") { BatteryMetrics(reading) }
     if (reading.hasAlarm || reading.details.isNotEmpty()) Group("设备详情") {
         if (reading.hasAlarm) Text("电池告警", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
         reading.details.entries.forEachIndexed { index, (key, value) ->

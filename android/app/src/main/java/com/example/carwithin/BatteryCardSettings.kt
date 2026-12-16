@@ -50,6 +50,19 @@ internal fun BatteryOverlay(frame: BatteryCardFrame, modifier: Modifier = Modifi
 @Composable
 internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, profile: StreamProfile?,
                                  onFields: () -> Unit, update: (BatteryCardConfig) -> Unit) {
+    Group("显示方式") {
+        CardOption("显示模式", listOf("自动推荐", "自己调整"), if (config.automatic) 0 else 1) {
+            update(config.copy(automatic = it == 0))
+        }
+        if (!config.automatic) {
+            BatteryDivider()
+            val selectedScene = BatteryScene.entries.indexOfFirst { it.fields == config.fields }
+            CardOption("常用方案", BatteryScene.entries.map { it.title }, selectedScene) {
+                update(config.copy(automatic = false, fields = BatteryScene.entries[it].fields, prominent = true))
+            }
+        }
+    }
+
     Group("布局") {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("显示电池卡片", Modifier.weight(1f))
@@ -77,18 +90,12 @@ internal fun BatteryCardSettings(config: BatteryCardConfig, live: BmsReading?, p
         BatteryNote(if (live == null) "示例数据 · 当前没有实时读数" else "实时读数")
         BatteryDivider()
         BatteryLayoutPreview(config, live, profile, update)
+        TextButton(onClick = { update(config.copy(position = 0, anchorX = null, anchorY = null)) },
+            modifier = Modifier.align(Alignment.End).padding(end = 10.dp)) {
+            Text("恢复默认位置")
+        }
     }
     BatteryNote("拖动虚线框内的卡片调整位置，松手保存。示例数据仅用于预览。")
-
-    Group("显示模式与场景") {
-        CardOption("显示模式", listOf("自动推荐", "自定义"), if (config.automatic) 0 else 1) {
-            update(config.copy(automatic = it == 0))
-        }
-        BatteryDivider()
-        CardOption("应用场景", BatteryScene.entries.map { it.title }, -1) {
-            update(config.copy(automatic = false, fields = BatteryScene.entries[it].fields, prominent = true))
-        }
-    }
 }
 
 @Composable
@@ -105,11 +112,11 @@ internal fun BatteryFieldSettings(config: BatteryCardConfig, update: (BatteryCar
                     })
                 Text(field.title, Modifier.weight(1f))
                 if (index > 0) TextButton(onClick = {
-                    val ordered = fields.toMutableList()
-                    ordered.removeAt(index)
-                    ordered.add(index - 1, field)
-                    update(config.copy(automatic = false, fields = ordered))
+                    update(config.copy(automatic = false, fields = moveBatteryField(fields, index, index - 1)))
                 }) { Text("上移") }
+                if (index >= 0 && index < fields.lastIndex) TextButton(onClick = {
+                    update(config.copy(automatic = false, fields = moveBatteryField(fields, index, index + 1)))
+                }) { Text("下移") }
             }
         }
     }
@@ -269,7 +276,7 @@ internal fun BatteryRideSettings(history: BatteryRideHistory, id: String?, devic
             Text(if (current != null) "结束记录" else "开始记录")
         }
         if (id == null && current == null) Text("连接保护板或电量计后可记录。", style = MaterialTheme.typography.bodySmall)
-        if (all.isNotEmpty()) {
+        if (all.isNotEmpty()) Group("筛选记录") {
             CardOption("车辆", listOf("全部车辆") + cars.map { it.ifBlank { "未命名" } },
                 cars.indexOf(car) + 1) { car = cars.getOrNull(it - 1) }
             val batteryKeys = batteries.map { it.batteryId ?: it.device }
