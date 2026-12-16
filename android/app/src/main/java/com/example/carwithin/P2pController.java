@@ -33,6 +33,8 @@ public final class P2pController {
     private int generation, verification;
     private boolean closed, connecting, awaitingGroup;
     private boolean requestedConnection;
+    /** A cancelled request may already have formed a group before its callback arrives. */
+    private Target releaseTarget;
     private final BroadcastReceiver receiver=new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             String a=i.getAction();
@@ -96,6 +98,7 @@ public final class P2pController {
         if(!ready() || connecting)return;
         if(route!=null && route.target().equals(wanted))return;
         int gen=++generation;
+        releaseTarget=null;
         requestedConnection=false;
         target=wanted;
         invalidate();
@@ -171,6 +174,7 @@ public final class P2pController {
 
     private void fail(String message) {
         boolean failedSearch = connecting;
+        if(requestedConnection)releaseTarget=target;
         requestedConnection=false;
         generation++;
         target=null;
@@ -251,14 +255,16 @@ public final class P2pController {
     }
     public void disconnect() {
         boolean protect=listener.protectOtherGroups();
-        Target previous=requestedConnection ? target : null;
+        Target previous=requestedConnection ? target : releaseTarget;
         boolean pending=connecting;
         fail("已断开 P2P");
         int gen=generation;
         if((protect && previous==null) || !ready())return;
         if(!protect || pending)manager.cancelConnect(channel,null);
         manager.requestGroupInfo(channel,group->{
-            if(!current(gen) || target!=null || group==null)return;
+            if(!current(gen) || target!=null)return;
+            releaseTarget=null;
+            if(group==null)return;
             WifiP2pDevice owner=group.getOwner();
             if(!protect || (owner!=null && canReleaseGroup(previous,group.isGroupOwner(),
                     owner.deviceName,group.getNetworkName(),owner.deviceAddress))) {
