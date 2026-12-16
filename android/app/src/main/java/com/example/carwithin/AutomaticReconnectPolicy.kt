@@ -4,16 +4,15 @@ package com.example.carwithin
 internal object AutomaticReconnectPolicy {
     const val MAX_ATTEMPTS = 5
 
-    fun shouldSchedule(
+    fun canRecoverRoute(
         qianjiang450: Boolean,
         carLifeRunning: Boolean,
         autoOutput: Boolean,
         routeWasLost: Boolean,
         userOperation: Boolean,
         canReconnect: Boolean,
-        attempt: Int,
     ): Boolean = qianjiang450 && carLifeRunning && autoOutput && routeWasLost &&
-        !userOperation && canReconnect && attempt < MAX_ATTEMPTS
+        !userOperation && canReconnect
 
     fun delayMs(attempt: Int): Long = (1000L shl attempt.coerceIn(0, MAX_ATTEMPTS - 1)).coerceAtMost(8000L)
 }

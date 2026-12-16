@@ -6,6 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutomaticReconnectPolicyTest {
+    @Test fun routeLostAgainAfterFifthConnectionReachesTheLimitDecision() {
+        val recovery = QjRouteRecovery()
+        repeat(AutomaticReconnectPolicy.MAX_ATTEMPTS) {
+            org.junit.Assert.assertNotNull(recovery.lost())
+            recovery.connected()
+        }
+        assertTrue("exhausted recovery must reach the limit notification",
+            AutomaticReconnectPolicy.canRecoverRoute(true, true, true, true, false, true))
+        assertEquals(null, recovery.lost())
+        assertEquals(AutomaticReconnectPolicy.MAX_ATTEMPTS, recovery.attempts)
+    }
+
     @Test
     fun failedSearchSchedulesTheRemainingAttemptsOnlyAfterLosingAnActiveRoute() {
         val recovery = QjRouteRecovery()
@@ -40,20 +52,19 @@ class AutomaticReconnectPolicyTest {
 
     @Test
     fun qianjiangRouteLossDuringCarLifeSchedulesRecovery() {
-        assertTrue(AutomaticReconnectPolicy.shouldSchedule(true, true, true, true, false, true, 0))
+        assertTrue(AutomaticReconnectPolicy.canRecoverRoute(true, true, true, true, false, true))
     }
 
     @Test
     fun userDisconnectOrMissingPermissionDoesNotScheduleRecovery() {
-        assertFalse(AutomaticReconnectPolicy.shouldSchedule(true, true, true, true, true, true, 0))
-        assertFalse(AutomaticReconnectPolicy.shouldSchedule(true, true, true, true, false, false, 0))
-        assertFalse(AutomaticReconnectPolicy.shouldSchedule(true, true, true, true, false, true, 5))
+        assertFalse(AutomaticReconnectPolicy.canRecoverRoute(true, true, true, true, true, true))
+        assertFalse(AutomaticReconnectPolicy.canRecoverRoute(true, true, true, true, false, false))
     }
 
     @Test
     fun otherModelsAndInitialConnectionLossDoNotScheduleRecovery() {
-        assertFalse(AutomaticReconnectPolicy.shouldSchedule(false, true, true, true, false, true, 0))
-        assertFalse(AutomaticReconnectPolicy.shouldSchedule(true, true, true, false, false, true, 0))
+        assertFalse(AutomaticReconnectPolicy.canRecoverRoute(false, true, true, true, false, true))
+        assertFalse(AutomaticReconnectPolicy.canRecoverRoute(true, true, true, false, false, true))
         assertEquals(1000L, AutomaticReconnectPolicy.delayMs(0))
         assertEquals(8000L, AutomaticReconnectPolicy.delayMs(4))
     }

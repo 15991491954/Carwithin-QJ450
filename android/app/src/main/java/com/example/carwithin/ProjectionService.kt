@@ -482,14 +482,13 @@ class ProjectionService : Service() {
                     pendingVehicleTarget = null
                     if (autoOutput) startOutput(false)
                 } else if (routeWasLost && state.value.model == InstrumentModel.QJ_SAISAI450_5 &&
-                    AutomaticReconnectPolicy.shouldSchedule(
+                    AutomaticReconnectPolicy.canRecoverRoute(
                         qianjiang450 = true,
                         carLifeRunning = source != null,
                         autoOutput = autoOutput,
                         routeWasLost = true,
                         userOperation = manualInstrumentDisconnect,
                         canReconnect = canReconnectVehicleWifi,
-                        attempt = qjRecovery.attempts,
                     )) {
                     scheduleQjRetry(qjRecovery.lost())
                 } else if (routeWasLost && state.value.model == InstrumentModel.QJ_SAISAI450_5) {
