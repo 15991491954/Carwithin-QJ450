@@ -106,6 +106,21 @@ class GpuTranscodeTest {
     }
 
     @Test
+    fun replacedFrameCountTracksSeveralPicturesBeforeTheLatestSubmission() {
+        val c = LatestFrameCounter()
+        c.onFrameAvailable(); c.latched(c.take(), true) // A is pending.
+        c.onFrameAvailable(); c.latched(c.take(), true) // B replaces A.
+        c.onFrameAvailable(); c.latched(c.take(), true) // C replaces B.
+        assertEquals(2, c.totalReplaced())
+        assertEquals(2, c.drainReplaced())
+
+        c.submitted(true) // C is submitted; it is not counted as replaced.
+        c.onFrameAvailable(); c.latched(c.take(), true) // D is now pending, not replacing C.
+        assertEquals(2, c.totalReplaced())
+        assertEquals(0, c.drainReplaced())
+    }
+
+    @Test
     fun repeatedTimestampDoesNotReplacePendingFreshPicture() {
         val c = LatestFrameCounter()
         c.onFrameAvailable()
