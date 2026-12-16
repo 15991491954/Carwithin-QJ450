@@ -1448,14 +1448,18 @@ class ProjectionService : Service() {
                                        private val instrumentDecodeFps: Int) : CarLifeLink.Callback, H264Decoder.Listener {
         val browserAudio = if (wifiSound) BrowserAudioFeed() else null
         private val qj450 = state.value.model == InstrumentModel.QJ_SAISAI450_5
-        // Xiaomi CarWith and vivo Jovi InCar (com.vivo.car.networking) both register a loopback AudioMix
-        // on USAGE_MEDIA for the CarLife session, so our replay must opt out and pick a real output.
+        // CarWith can capture USAGE_MEDIA through a privileged mix despite capture exclusion.
+        // Use its navigation usage for QJ450 replay and let the system choose the physical route.
+        private val xiaomiQj = qj450 && host == LocalCarLifeHost.XIAOMI
         private val physicalOutput: (() -> android.media.AudioDeviceInfo?)? =
-            if (host == LocalCarLifeHost.XIAOMI || host == LocalCarLifeHost.VIVO_JOVI ||
+            if (host == LocalCarLifeHost.XIAOMI && !xiaomiQj || host == LocalCarLifeHost.VIVO_JOVI ||
                 (qj450 && host == LocalCarLifeHost.OPPO)) ({ carWithPhysicalOutput(qj450) }) else null
-        private val mediaAudio = CarLifeAudio(browserAudio, navigation = false, excludeFromCapture = physicalOutput != null,
-            physicalOutput = physicalOutput, qj450 = qj450)
-        private val navigationAudio = CarLifeAudio(null, navigation = true, excludeFromCapture = physicalOutput != null,
+        private val excludeFromCapture = xiaomiQj || physicalOutput != null
+        private val mediaAudio = CarLifeAudio(browserAudio, navigation = false, excludeFromCapture = excludeFromCapture,
+            physicalOutput = physicalOutput, qj450 = qj450,
+            phoneUsage = if (xiaomiQj) android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                else android.media.AudioAttributes.USAGE_MEDIA)
+        private val navigationAudio = CarLifeAudio(null, navigation = true, excludeFromCapture = excludeFromCapture,
             physicalOutput = physicalOutput, qj450 = qj450)
 
         override fun onAudioFormat(navigation: Boolean, rate: Int, channels: Int, format: Int) {

@@ -48,6 +48,8 @@ internal class CarLifeAudio(
     private val excludeFromCapture: Boolean = false,
     private val physicalOutput: (() -> AudioDeviceInfo?)? = null,
     private val qj450: Boolean = false,
+    private val phoneUsage: Int = if (navigation) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        else AudioAttributes.USAGE_MEDIA,
 ) {
     private var rate = 0
     private var channels = 0
@@ -166,8 +168,7 @@ internal class CarLifeAudio(
         val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
         val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
         check(min > 0) { "不支持的输出格式" }
-        val usage = if (navigation) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE else AudioAttributes.USAGE_MEDIA
-        val attributes = AudioAttributes.Builder().setUsage(usage)
+        val attributes = AudioAttributes.Builder().setUsage(phoneUsage)
         // CarWith captures the source mix. Keep our replay out of that same mix.
         if (excludeFromCapture && Build.VERSION.SDK_INT >= 29) {
             attributes.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
