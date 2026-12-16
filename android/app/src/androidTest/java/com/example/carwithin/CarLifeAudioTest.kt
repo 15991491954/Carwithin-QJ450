@@ -7,6 +7,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CarLifeAudioTest {
+    @Test fun diagnosticsIncludeInputAndOutputAfterPlaybackAndClose() {
+        val audio = CarLifeAudio(null, navigation = false, qj450 = true)
+        try {
+            audio.configure(16000, 1, 16)
+            audio.accept(ByteArray(4800), false)
+            val track = field(field(audio, "track"), "track") as android.media.AudioTrack
+            awaitCondition { track.playbackHeadPosition >= 2400 }
+            audio.close()
+            val text = audio.javaClass.getDeclaredMethod("drainTimings").invoke(audio) as String
+            org.junit.Assert.assertTrue(text, text.contains("输入1包/4800字节"))
+            org.junit.Assert.assertTrue(text, text.contains("16000 Hz/1声道/用途1"))
+            org.junit.Assert.assertTrue(text, text.contains("输出设备="))
+            org.junit.Assert.assertTrue(text, text.contains("队列丢弃0包"))
+        } finally { audio.close() }
+    }
+
     @Test fun musicPrimesSmallPacketsAndRebuffersAfterInputStops() {
         val audio = CarLifeAudio(null, navigation = false, qj450 = true)
         try {

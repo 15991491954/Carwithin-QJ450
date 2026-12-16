@@ -1776,7 +1776,8 @@ class ProjectionService : Service() {
                     val age = if (out == 0L) "无" else "${now - out} ms"
                     "，仪表转码 已送 ${it.queuedFrames}/已解 ${it.decodedFrames}，距上次解出 $age，" +
                         it.drainTimings() + (if (it.outputSurface != null) "，转码=显卡" else "，位图转换限制 ${instrumentDecodeFps} FPS") + recovery
-                } ?: "，仪表转码未启用")
+                } ?: "，仪表转码未启用") +
+                (if (qj450) "；音乐音频 " + mediaAudio.drainTimings() + "；导航音频 " + navigationAudio.drainTimings() else "")
         }
 
         private fun dispatch(block: () -> Unit) {
@@ -1792,6 +1793,8 @@ class ProjectionService : Service() {
             val linkStopped = SystemClock.elapsedRealtime()
             mediaAudio.close()
             navigationAudio.close()
+            if (qj450) record(LogLevel.INFO, "CarLife 音频结束统计；音乐 " + mediaAudio.drainTimings() +
+                "；导航 " + navigationAudio.drainTimings())
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
