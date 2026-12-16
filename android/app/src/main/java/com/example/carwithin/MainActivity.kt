@@ -790,18 +790,23 @@ class MainActivity : ComponentActivity() {
                                     releaseDetails = AndroidReleaseDetails(release)
                                 }
                                 Page.DIAGNOSTICS -> {
+                                    var logQuery by rememberSaveable { mutableStateOf("") }
+                                    var confirmClearLogs by remember { mutableStateOf(false) }
+                                    val visibleLogs = state.logs.filter { it.contains(logQuery, ignoreCase = true) }
                                     Group("CarLife") {
                                         Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "仅连接 CarLife", enabled = !state.carLifeRunning && service != null) {
                                             service?.startCarLife()
                                         }
-                                        Rule()
-                                        Setting(Icons.Outlined.Settings, Indigo, "仪表转码方式", enabled = service != null, trailing = {
-                                            Text(state.transcodeMode.title, color = MaterialTheme.colorScheme.primary)
-                                        }) { service?.cycleTranscodeMode() }
-                                        Text("仅钱江 赛450 5 寸生效，点按切换，下次开始投屏生效。自动/显卡：画面在显卡中转换，失败时本次投屏自动改用兼容；兼容：1.0.32 的 CPU 位图方式。",
-                                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (state.model == InstrumentModel.QJ_SAISAI450_5) {
+                                            Rule()
+                                            Setting(Icons.Outlined.Settings, Indigo, "仪表转码方式", enabled = service != null, trailing = {
+                                                Text(state.transcodeMode.title, color = MaterialTheme.colorScheme.primary)
+                                            }) { service?.cycleTranscodeMode() }
+                                            Text("下次投屏时生效。",
+                                                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                     Group("运行日志") {
                                         val logs = state.logs
@@ -812,14 +817,13 @@ class MainActivity : ComponentActivity() {
                                         Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Green, "实时性能面板", trailing = {
                                             Switch(state.perfPanel, onCheckedChange = { service?.setPerfPanel(it) }, enabled = service != null)
                                         })
-                                        Text("打开后在手机预览画面上显示 CarLife 接收、新画面、编码、仪表发送帧率和延迟（最近 10 秒趋势）。只显示在手机上，不会传到仪表，也不写入日志。",
+                                        Text("只显示在手机预览画面，不会传到仪表。",
                                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Rule()
-                                        Text(
-                                            if (state.logPersist) "共 ${logs.size} 条，按时间先后排列；实时写入本地，每天一个文件，保留 7 天。\n目录：files/diagnostics/"
-                                            else "共 ${logs.size} 条，按时间先后排列；本地保存已关闭，只在界面保留最近 400 条，退出应用后不保留。导出时只包含已保存的文件和当前这些条目。",
+                                        Text(if (state.logPersist) "${logs.size} 条 · 保留 7 天"
+                                            else "${logs.size} 条 · 退出应用后清除",
                                             Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                         )
@@ -849,7 +853,7 @@ class MainActivity : ComponentActivity() {
                                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             ) { Text("导出日志", style = MaterialTheme.typography.bodySmall) }
                                             Button(
-                                                onClick = { service?.clearLogs() },
+                                                onClick = { confirmClearLogs = true },
                                                 enabled = logs.isNotEmpty(),
                                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             ) { Text("清空", style = MaterialTheme.typography.bodySmall) }
@@ -857,11 +861,19 @@ class MainActivity : ComponentActivity() {
                                         if (logs.isEmpty()) {
                                             Text("暂无日志", Modifier.padding(16.dp))
                                         } else {
+                                            if (logs.size >= 20) OutlinedTextField(
+                                                value = logQuery,
+                                                onValueChange = { logQuery = it },
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                                singleLine = true,
+                                                label = { Text("搜索日志") },
+                                            )
+                                            if (visibleLogs.isEmpty()) Text("没有匹配日志", Modifier.padding(16.dp))
                                             Column(
                                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
-                                                logs.forEach { line ->
+                                                visibleLogs.forEach { line ->
                                                     Text(
                                                         line,
                                                         style = MaterialTheme.typography.bodySmall,
@@ -871,6 +883,24 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                    if (confirmClearLogs) AlertDialog(
+                                        onDismissRequest = { confirmClearLogs = false },
+                                        title = { Text("清空运行日志？") },
+                                        text = {
+                                            Text(if (state.logPersist) "将清除 ${state.logs.size} 条日志和手机中已保存的日志。"
+                                                else "将清除当前 ${state.logs.size} 条日志。")
+                                        },
+                                        confirmButton = {
+                                            TextButton(onClick = {
+                                                service?.clearLogs()
+                                                logQuery = ""
+                                                confirmClearLogs = false
+                                            }) { Text("清空") }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = { confirmClearLogs = false }) { Text("取消") }
+                                        },
+                                    )
                                 }
                                 Page.THANKS -> Unit
                                 Page.SUPPORT_INFO -> SupportInfo()
