@@ -533,8 +533,11 @@ class ProjectionService : Service() {
                 }
             }
             override fun connectionFailed() {
-                if (!qjRecovery.searching || state.value.model != InstrumentModel.QJ_SAISAI450_5 || !autoOutput || source == null ||
-                    manualInstrumentDisconnect || route != null) return
+                if (state.value.model != InstrumentModel.QJ_SAISAI450_5 || route != null) return
+                if (!qjRecovery.searching || !autoOutput || source == null || manualInstrumentDisconnect) {
+                    endInstrumentStartup("P2P 连接未完成，${state.value.connection}")
+                    return
+                }
                 scheduleQjRetry(qjRecovery.searchFailed())
             }
             override fun connectionStatus(message: String, connecting: Boolean) {
@@ -1067,8 +1070,10 @@ class ProjectionService : Service() {
             },
             onFirstFrameSent = {
                 main.post {
-                    if (output === session && instrumentStartup.progress?.id == startupId) {
-                        endInstrumentStartup("首个非空画面已写入并 flush 完成")
+                    if (output === session && startupId != null && instrumentStartup.progress?.id == startupId) {
+                        startupStage("首个非空画面已写入并 flush 完成", startupId)
+                        instrumentStartup.firstFrame(startupId)
+                        mutableState.update { it.copy(instrumentStartup = instrumentStartup.progress) }
                     }
                 }
             },

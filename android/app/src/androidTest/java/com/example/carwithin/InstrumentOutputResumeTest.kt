@@ -12,6 +12,16 @@ import java.net.Inet4Address
 import java.net.InetAddress
 
 class InstrumentOutputResumeTest {
+    @Test fun failureOfAnExistingManualSearchEndsLoadingWithoutRetryEligibility() = withService { service ->
+        source(service)
+        set(service, "autoOutput", true)
+        service.javaClass.getDeclaredMethod("beginInstrumentStartup").apply { isAccessible = true }.invoke(service)
+        assertNotNull(service.state.value.instrumentStartup)
+        val controller = field(service, "p2p")!!
+        (field(controller, "listener") as P2pController.Listener).connectionFailed()
+        assertNull("failed manual search left loading active", service.state.value.instrumentStartup)
+    }
+
     @Test fun loadingWaitsForActualFirstFrameAndIgnoresOldOutput() {
         lateinit var firstListener: MirrorSession.Listener
         lateinit var currentListener: MirrorSession.Listener
