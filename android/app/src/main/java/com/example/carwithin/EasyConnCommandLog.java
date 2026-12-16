@@ -10,6 +10,16 @@ final class EasyConnCommandLog {
     private final Set<Integer> control = new LinkedHashSet<>();
     private final Set<Integer> media = new LinkedHashSet<>();
     private boolean closed;
+    private long emptyStatusResponses;
+
+    synchronized boolean logOtherControl(int command,int payloadBytes) {
+        if(closed) return false;
+        if(command==0x20021 && payloadBytes==0) {
+            record(control,command);
+            return ++emptyStatusResponses==1;
+        }
+        return true;
+    }
 
     synchronized void recordControl(int command) { record(control, command); }
     synchronized void recordMedia(int command) { record(media, command); }
@@ -22,7 +32,8 @@ final class EasyConnCommandLog {
         if (closed) return null;
         closed = true;
         if (control.isEmpty() && media.isEmpty()) return null;
-        return "EasyConn 命令汇总 10922=" + format(control) + " 10921=" + format(media);
+        return "EasyConn 命令汇总 10922=" + format(control) + " 10921=" + format(media)
+            +(emptyStatusResponses==0?"":"；0x20021空应答="+emptyStatusResponses+"次");
     }
 
     private static String format(Set<Integer> commands) {

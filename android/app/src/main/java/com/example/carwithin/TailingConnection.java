@@ -872,7 +872,8 @@ final class TailingConnection implements AutoCloseable {
                     continue;
                 }
                 default -> {
-                    listener.log("EasyConn 10922 其他命令 0x" + Integer.toHexString(command) + " (" + request.payload().length + "B)");
+                    if (!profile.qianjiang() || qjCommandLog.logOtherControl(command,request.payload().length))
+                        listener.log("EasyConn 10922 其他命令 0x" + Integer.toHexString(command) + " (" + request.payload().length + "B)");
                     boolean excluded=!easyConnSdkAcksUnregistered(command);
                     if (profile.qianjiang()) {
                         // EasyConn SDK 对未登记命令统一回 command+1（空载荷），这里保持一致。

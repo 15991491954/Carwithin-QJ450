@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EasyConnCommandLogTest {
+    @Test fun emptyStatusResponsesAreLoggedOnceAndCountedButOtherCommandsRemainVisible() {
+        val log = EasyConnCommandLog()
+        assertTrue(log.logOtherControl(0x20021, 0))
+        repeat(20) { org.junit.Assert.assertFalse(log.logOtherControl(0x20021, 0)) }
+        assertTrue(log.logOtherControl(0x20021, 4))
+        assertTrue(log.logOtherControl(0x9999, 0))
+        assertTrue(log.closeSummary()!!.contains("0x20021空应答=21次"))
+    }
     @Test fun concurrentClosingProducesOneSummary() {
         val log = EasyConnCommandLog()
         log.recordControl(0x10010)

@@ -27,18 +27,24 @@ final class OtaFtpServer implements Closeable {
     private final int passivePort;
     private final String allowedPeer;
     private final Listener listener;
+    private final int controlIdleMs;
     private final List<Socket> sockets = new CopyOnWriteArrayList<>();
     private final List<Thread> threads = new CopyOnWriteArrayList<>();
     private volatile ServerSocket control;
     private volatile boolean closed;
 
     OtaFtpServer(File root, String bindAddress, int controlPort, int passivePort, String allowedPeer, Listener listener) {
+        this(root,bindAddress,controlPort,passivePort,allowedPeer,listener,300_000);
+    }
+
+    OtaFtpServer(File root, String bindAddress, int controlPort, int passivePort, String allowedPeer, Listener listener, int controlIdleMs) {
         this.root = root;
         this.bindAddress = bindAddress;
         this.controlPort = controlPort;
         this.passivePort = passivePort;
         this.allowedPeer = allowedPeer;
         this.listener = listener;
+        this.controlIdleMs = controlIdleMs;
     }
 
     int controlPort() {
@@ -88,17 +94,27 @@ final class OtaFtpServer implements Closeable {
 
     private void session(Socket socket) {
         ServerSocket passive = null;
+        String stage="控制连接初始化";
         try (Socket client = socket) {
             // 官方 FTP 服务的控制连接空闲上限是 300 秒；这里保持一致，避免会话中途被本端提前关闭。
-            client.setSoTimeout(300_000);
+            client.setSoTimeout(controlIdleMs);
             BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.ISO_8859_1));
             Writer out = new OutputStreamWriter(client.getOutputStream(), StandardCharsets.ISO_8859_1);
             reply(out, "220 CarWithin OTA FTP ready");
-            String line;
-            while ((line = in.readLine()) != null) {
+            while (true) {
+                stage="等待下一条控制命令";
+                // readLine may leave LF pending after CR. Keep both LF and the first command character.
+                in.mark(2);
+                int first=in.read();
+                if(first<0) break;
+                in.reset();
+                stage="读取控制命令";
+                String line=in.readLine();
+                if(line==null) break;
                 int space = line.indexOf(' ');
                 String command = (space < 0 ? line : line.substring(0, space)).trim().toUpperCase(Locale.ROOT);
                 String argument = space < 0 ? "" : line.substring(space + 1).trim();
+                stage="处理控制命令 "+command;
                 switch (command) {
                     case "USER" -> reply(out, "331 Password required");
                     case "PASS" -> reply(out, "230 Logged in");
@@ -176,7 +192,11 @@ final class OtaFtpServer implements Closeable {
                 }
             }
         } catch (IOException error) {
-            if (!closed) listener.log("会话异常：" + error.getMessage());
+            if (!closed) {
+                if(error instanceof SocketTimeoutException && stage.equals("等待下一条控制命令"))
+                    listener.log("控制连接空闲到期，已关闭该连接（"+controlIdleMs+"ms）");
+                else listener.log("会话异常，阶段="+stage+"，"+error.getClass().getSimpleName()+" / "+error.getMessage());
+            }
         } finally {
             close(passive);
             sockets.remove(socket);
