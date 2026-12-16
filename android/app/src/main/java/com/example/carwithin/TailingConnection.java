@@ -39,6 +39,7 @@ final class TailingConnection implements AutoCloseable {
     /** 钱江：0x10 下发的编码码率（0 时按官方回落 3 Mbps）。其他机型不覆盖预设。 */
     private volatile int mediaBitrate;
     private int controlLogs;
+    private final EasyConnCommandLog qjCommandLog = new EasyConnCommandLog();
     private volatile int supportFunction;
     /** 仪表 0x10010 声明的 supportSyncCorrectTime；官方 SDK 仅在为 true 时在 0x10451 中附带 dateTime。 */
     private volatile boolean supportSyncCorrectTime;
@@ -554,6 +555,7 @@ final class TailingConnection implements AutoCloseable {
         while (!closed) {
             TailingProtocol.Message request=TailingProtocol.read(socket.getInputStream(),true);
             int command=request.command();
+            if (profile.qianjiang()) qjCommandLog.recordControl(command);
             if (controlLogs<80 || controlLogs%100==0)
                 listener.step("EasyConn 控制命令", "0x"+Integer.toHexString(command)+" 长度 "+request.payload().length);
             controlLogs++;
@@ -749,7 +751,7 @@ final class TailingConnection implements AutoCloseable {
                         +((supportFunction&0x00000001)!=0?" 支持触控输入":"");
                     listener.ok("EasyConn 仪表身份", "HUID "+identity.length()+" 字节，"+caps+"，已回应 RSA-2048 公钥");
                     identified.countDown();
-                    listener.log("EasyConn 仪表已识别："+identity);
+                    listener.log(profile.qianjiang()?"EasyConn 仪表已识别，身份内容已隐藏":"EasyConn 仪表已识别："+identity);
                     continue;
                 }
                 case 0x103e0 -> {
@@ -962,6 +964,7 @@ final class TailingConnection implements AutoCloseable {
         socket.setSoTimeout(0);
         while (!closed) {
             var request=TailingProtocol.readAuxiliary(socket.getInputStream());
+            if (profile.qianjiang()) qjCommandLog.recordMedia(request.command());
             byte[] response;
             switch (request.command()) {
                 case 16 -> {
@@ -1043,7 +1046,8 @@ final class TailingConnection implements AutoCloseable {
                         JSONObject extensionJson=new JSONObject(new String(request.payload(),StandardCharsets.UTF_8));
                         response=easyConnCaptureExtendReply(extensionJson.optInt("supportFunction"),extensionJson.optJSONObject("viewAreaConfig")!=null);
                         listener.step("EasyConn 扩展媒体配置",
-                            "命令=0x60，请求="+new String(request.payload(),StandardCharsets.UTF_8)
+                            "supportFunction=0x"+Integer.toHexString(extensionJson.optInt("supportFunction"))
+                                +"，包含viewAreaConfig="+(extensionJson.optJSONObject("viewAreaConfig")!=null)
                                 +"；应答="+new String(response,StandardCharsets.UTF_8));
                     } else {
                         response="{\"state\":0}".getBytes(StandardCharsets.UTF_8);
@@ -1242,6 +1246,8 @@ final class TailingConnection implements AutoCloseable {
     private void fail(Exception e){if(!closed){failure=e instanceof IOException?(IOException)e:new IOException(e);close();}}
     @Override public void close(){
         cancelled=true;closed=true;
+        String summary=profile.qianjiang()?qjCommandLog.closeSummary():null;
+        if(summary!=null)listener.log(summary);
         OtaFtpServer ftp=otaFtp;otaFtp=null;
         if(ftp!=null)try{ftp.close();}catch(Exception ignored){}
         for(Closeable c:resources)try{c.close();}catch(IOException ignored){}
