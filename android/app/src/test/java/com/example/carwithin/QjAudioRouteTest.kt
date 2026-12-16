@@ -6,6 +6,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class QjAudioRouteTest {
+    @Test fun usbDacAndAccessoryOutputsArePhysicalDevices() {
+        for (usb in listOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY)) {
+            assertEquals(1, qjPhysicalOutputIndex(listOf(speaker, usb)))
+            assertNull(qjPhysicalOutputIndex(listOf(speaker, usb, bluetooth)))
+        }
+    }
+
     private val speaker = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
     private val bluetooth = AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
 
