@@ -323,6 +323,8 @@ class ProjectionService : Service() {
     private var foreground = false
     private var autoOutput = false
     private var ninebotRecoveryAttempts = 0
+    private var qianjiangRecoveryAttempts = 0
+    private var manualInstrumentDisconnect = false
     private var needsVehicleNavigation = false
     private var vehicleNavigationReady = false
     private var canReconnectVehicleWifi = false
@@ -433,6 +435,7 @@ class ProjectionService : Service() {
             override fun peers(peers: List<WifiP2pDevice>) = mutableState.update { it.copy(peers = peers) }
             override fun route(next: P2pController.Route?) {
                 if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
+                val routeWasLost = next == null && route != null
                 if (next != route) stopOutput()
                 route = next
                 mutableState.update { it.copy(
@@ -442,6 +445,8 @@ class ProjectionService : Service() {
                     output = if (next == null && autoOutput) "等待连接仪表" else it.output,
                 ) }
                 if (next != null) {
+                    manualInstrumentDisconnect = false
+                    qianjiangRecoveryAttempts = 0
                     val key = state.value.model.name
                     settings.edit().putString("target_name_" + key, next.target().name())
                         .putString("target_mac_" + key, next.target().mac()).apply()
@@ -450,6 +455,29 @@ class ProjectionService : Service() {
                     }
                     pendingVehicleTarget = null
                     if (autoOutput) startOutput(false)
+                } else if (routeWasLost && state.value.model == InstrumentModel.QJ_SAISAI450_5 &&
+                    AutomaticReconnectPolicy.shouldSchedule(
+                        qianjiang450 = true,
+                        carLifeRunning = source != null,
+                        autoOutput = autoOutput,
+                        routeWasLost = true,
+                        userOperation = manualInstrumentDisconnect,
+                        canReconnect = canReconnectVehicleWifi,
+                        attempt = qianjiangRecoveryAttempts,
+                    )) {
+                    val attempt = qianjiangRecoveryAttempts++
+                    val delayMs = AutomaticReconnectPolicy.delayMs(attempt)
+                    record(LogLevel.WARN, "赛450 P2P 路由丢失，${delayMs}ms 后尝试自动重连（第${attempt + 1}/${AutomaticReconnectPolicy.MAX_ATTEMPTS}次）")
+                    main.postDelayed({
+                        if (source != null && autoOutput && !manualInstrumentDisconnect && route == null &&
+                            state.value.model == InstrumentModel.QJ_SAISAI450_5) {
+                            prepareInstrument(canReconnectVehicleWifi)
+                        }
+                    }, delayMs)
+                } else if (routeWasLost && state.value.model == InstrumentModel.QJ_SAISAI450_5) {
+                    record(LogLevel.INFO, "赛450 P2P 路由已丢失，未自动重连（CarLife=" + (source != null) +
+                        "，自动输出=" + autoOutput + "，用户断开=" + manualInstrumentDisconnect +
+                        "，可重连=" + canReconnectVehicleWifi + "，已尝试=" + qianjiangRecoveryAttempts + "）")
                 }
             }
             override fun connectionStatus(message: String, connecting: Boolean) {
@@ -585,6 +613,7 @@ class ProjectionService : Service() {
     }
 
     internal fun disconnect() {
+        manualInstrumentDisconnect = true
         val bleLink = easyConnBleLink
         if (bleLink != null) {
             easyConnBleLink = null
@@ -737,6 +766,8 @@ class ProjectionService : Service() {
         keepRunning()
         autoOutput = withInstrument && state.value.model.isInstrument
         ninebotRecoveryAttempts = 0
+        qianjiangRecoveryAttempts = 0
+        manualInstrumentDisconnect = false
         needsVehicleNavigation = autoOutput && state.value.model.supportsVehicleBle && vehicleBle.state.value.saved != null
         vehicleNavigationReady = false
         canReconnectVehicleWifi = canReconnect
