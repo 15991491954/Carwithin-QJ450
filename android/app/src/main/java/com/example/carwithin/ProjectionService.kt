@@ -637,6 +637,7 @@ class ProjectionService : Service() {
 
     internal fun disconnect() {
         cancelQjRecovery()
+        if (state.value.model == InstrumentModel.QJ_SAISAI450_5) autoOutput = false
         manualInstrumentDisconnect = true
         val bleLink = easyConnBleLink
         if (bleLink != null) {
@@ -892,14 +893,8 @@ class ProjectionService : Service() {
             startOutput(false)
             return
         }
-        val model = state.value.model
-        val key = model.name
-        val name = settings.getString("target_name_" + key, null)
-        val mac = settings.getString("target_mac_" + key, null)
         val target = if (needsVehicleNavigation) vehicleTarget
-        else if (name != null && mac != null && model.matchesP2p(name, state.value.showAllP2pDevices)) {
-            runCatching { Target(name, mac) }.getOrNull()
-        } else null
+        else rememberedInstrumentTarget()
         val message = when {
             needsVehicleNavigation && route != null -> "当前 Wi-Fi 仪表未与此车辆关联，请断开后重新选择仪表"
             state.value.connecting -> "等待连接仪表"
@@ -919,6 +914,45 @@ class ProjectionService : Service() {
 
     internal fun stopCarLife() {
         source?.let { finishSource(it, "CarLife 已停止") }
+    }
+
+    private fun rememberedInstrumentTarget(): Target? {
+        val model = state.value.model
+        val name = settings.getString("target_name_${model.name}", null) ?: return null
+        val mac = settings.getString("target_mac_${model.name}", null) ?: return null
+        if (!model.matchesP2p(name, state.value.showAllP2pDevices)) return null
+        return runCatching { Target(name, mac) }.getOrNull()
+    }
+
+    internal fun canResumeInstrumentOutput(): Boolean = state.value.carLifeRunning &&
+        (route != null || state.value.model == InstrumentModel.QJ_SAISAI450_5 && rememberedInstrumentTarget() != null)
+
+    /** A user request persists through route loss until explicitly stopped. Main thread only. */
+    internal fun requestInstrumentOutput() {
+        if (state.value.model != InstrumentModel.QJ_SAISAI450_5) {
+            startOutput(false)
+            return
+        }
+        if (source == null) return
+        if (route == null && rememberedInstrumentTarget() == null) {
+            mutableState.update { it.copy(output = "请先在输出设置中选择仪表") }
+            return
+        }
+        val permission = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.NEARBY_WIFI_DEVICES
+            else android.Manifest.permission.ACCESS_FINE_LOCATION
+        canReconnectVehicleWifi = checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (route == null && !canReconnectVehicleWifi) {
+            mutableState.update { it.copy(output = "请在应用权限中允许附近 Wi-Fi / 定位后重试") }
+            return
+        }
+        if (autoOutput && (output != null || state.value.connecting)) return
+        cancelQjRecovery()
+        manualInstrumentDisconnect = false
+        autoOutput = true
+        record("赛450 用户请求投送：路由=${route != null}，可重连=$canReconnectVehicleWifi")
+        // Track this initial search too, so a failed search can consume the bounded retry budget.
+        if (route == null) qjRecovery.searchStarted()
+        prepareInstrument(canReconnectVehicleWifi)
     }
 
     private fun finishSource(session: CarLifeSession, message: String) {

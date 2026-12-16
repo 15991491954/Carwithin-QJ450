@@ -1397,8 +1397,8 @@ class MainActivity : ComponentActivity() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
-                    service.startOutput(false)
+                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = service.canResumeInstrumentOutput() && !state.connecting) {
+                    service.requestInstrumentOutput()
                 }
                 Rule()
                 Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
