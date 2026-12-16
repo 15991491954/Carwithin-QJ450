@@ -4,6 +4,7 @@ import java.io.EOFException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TailingConnectionHealthTest {
@@ -28,6 +29,26 @@ class TailingConnectionHealthTest {
     @Test
     fun healthyQianjiangSessionHasNoHealthProblem() {
         assertNull(TailingConnection.sessionProblem(null, false, "EasyConn"))
+    }
+
+    @Test
+    fun videoPumpFailureIncludesPortCountersAndOriginalCause() {
+        val eof = EOFException("仪表 TCP 连接已关闭")
+        val wrapped = TailingConnection.videoPumpFailure(eof, 10920, 0, 0, 0)
+        assertTrue(wrapped.message!!.contains("TCP 10920"))
+        assertTrue(wrapped.message!!.contains("拉帧"))
+        assertTrue(wrapped.message!!.contains("仪表 TCP 连接已关闭"))
+        assertSame(eof, wrapped.cause)
+    }
+
+    @Test
+    fun videoPumpFailurePreservesTheFailureAlreadyRecordedForTheSession() {
+        val eof = EOFException("仪表 TCP 连接已关闭")
+        val wrapped = TailingConnection.videoPumpFailure(eof, 10920, 0, 0, 0)
+        val recorded = TailingConnection.sessionProblem(wrapped, true, "EasyConn")
+        assertSame(wrapped, recorded)
+        assertSame(eof, recorded!!.cause)
+        assertTrue(recorded.message!!.contains("TCP 10920"))
     }
 
     @Test

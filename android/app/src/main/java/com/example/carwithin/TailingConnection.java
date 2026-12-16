@@ -382,11 +382,14 @@ final class TailingConnection implements AutoCloseable {
             }
         } catch(Exception e) {
             if(!closed && !videoCancelled) {
-                listener.fail("EasyConn 数据通道异常",
-                    "请求="+requests+"，已发帧="+avcLogs+"，回零="+idleReplies+"；"+exceptionChain(e));
-                fail(e);
+                IOException failure=videoPumpFailure(e,videoPort(),requests,avcLogs,idleReplies);
+                listener.fail("TCP "+videoPort()+" 视频拉帧通道异常", "请求="+requests+"，已发帧="+avcLogs+"，回零="+idleReplies+"；"+exceptionChain(e));
+                fail(failure);
             }
         }
+    }
+    static IOException videoPumpFailure(Exception cause,int port,int requests,int framesSent,int idleReplies) {
+        return new IOException("TCP "+port+" 视频拉帧失败；请求="+requests+"，已发帧="+framesSent+"，回零="+idleReplies+"；"+exceptionChain(cause),cause);
     }
     private void zeehoKeepalive(Socket s) {
         try {
