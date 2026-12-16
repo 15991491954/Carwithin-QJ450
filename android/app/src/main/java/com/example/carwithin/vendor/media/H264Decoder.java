@@ -88,7 +88,9 @@ public final class H264Decoder {
         String conversion = outputSurface != null
             ? "，显卡输出 releaseOutputBuffer " + releaseTime.drain()
             : "，" + this.conversion.drain() + "，位图闸门跳过 " + suppressedBitmaps.getAndSet(0) + " 帧";
+        long outputAge = lastOutputAtMs == 0 ? -1 : Math.max(0, android.os.SystemClock.elapsedRealtime() - lastOutputAtMs);
         String result = "到达→解出 " + decodeLatency.drain() + conversion + "，输入等待 " + inputWait.drain()
+            + "，输入已入队 " + queuedFrames + "／已解出 " + frameIndex + "，距上次解出 " + outputAge + " ms"
             + "，输入饥饿恢复 " + inputStarvationRecoveries + " 次，关键帧等待期间跳过 " + recoveryGate.skippedFrames()
             + " 帧，等待关键帧恢复=" + resetForKeyFrame;
         return result;

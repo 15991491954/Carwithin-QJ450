@@ -312,10 +312,8 @@ internal class InstrumentOutput(
 ) {
     private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea, gpuTranscode), object : MirrorSession.Listener {
         override fun log(message: String) {
-            if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
-                !message.startsWith("新来源帧") && !message.startsWith("封包/发送") &&
-                !message.startsWith("节奏：") && !message.startsWith("RTCP #") &&
-                !message.startsWith("KCP待确认")) onLog(message)
+            // Keep per-window performance lines needed for post-run diagnosis.
+            if (!message.startsWith("RTCP #") && !message.startsWith("KCP待确认")) onLog(message)
         }
         override fun stats(message: String) = onStatus(message)
         override fun finished() = onFinished(null)
