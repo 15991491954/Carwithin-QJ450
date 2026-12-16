@@ -8,7 +8,10 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
 
 /** Used by one CarLife session. Call feed, attach and close under that session's lock. */
-internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
+internal class SurfaceAvcDecoder(
+    private val callbackHandler: Handler,
+    private val readOutput: (MediaCodec, MediaCodec.BufferInfo) -> Int = { decoder, info -> decoder.dequeueOutputBuffer(info, 0) },
+) {
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     @Volatile private var activeDecoder: MediaCodec? = null
@@ -87,14 +90,13 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
         check(buffer.remaining() >= data.size) { "CarLife 视频帧大于解码缓冲区" }
         buffer.put(data)
         decoder.queueInputBuffer(index, 0, data.size, pts, 0)
-        failures.onSuccess()
         drain(decoder)
     }
 
     private fun drain(decoder: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         while (true) {
-            val index = decoder.dequeueOutputBuffer(info, 0)
+            val index = readOutput(decoder, info)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = decoder.outputFormat
                 width = size(format, MediaFormat.KEY_WIDTH, "crop-left", "crop-right")
@@ -103,6 +105,7 @@ internal class SurfaceAvcDecoder(private val callbackHandler: Handler) {
             }
             if (index < 0) return
             decoder.releaseOutputBuffer(index, info.size > 0)
+            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) failures.onSuccess()
         }
     }
 
