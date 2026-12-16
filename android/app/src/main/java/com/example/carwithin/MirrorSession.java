@@ -18,6 +18,9 @@ public final class MirrorSession {
         void finished();
         default void finished(String reason) { finished(); }
         default void negotiatedSize(int width, int height) {}
+        default void startupStage(String stage) {}
+        /** First non-empty frame fully written and flushed to the instrument socket. */
+        default void firstFrameSent() {}
 
         /** 步骤与结果分开写，界面显示成「步骤：结果」。 */
         default void step(String step, String result) { log("▸ " + step + "：" + result); }
@@ -236,6 +239,7 @@ public final class MirrorSession {
                 codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();
             }
             if(Build.VERSION.SDK_INT>=29)listener.log("编码器能力：硬件加速="+codec.getCodecInfo().isHardwareAccelerated()+"，纯软件="+codec.getCodecInfo().isSoftwareOnly());
+            if (qianjiang) listener.startupStage("编码器已就绪，等待首个画面发送");
             listener.log("编码器 "+name+"，"+width+"×"+height+(qianjiang?"（Profile 由编码器默认）/ ":kove==null?" Baseline / ":" Main / ")+fps+"fps / "+bitrate/1000+"kbps；"+
                 (qianjiang?"i-frame "+QianjiangEncoder.I_FRAME_INTERVAL_SECONDS+" 秒":"约每0.5秒请求关键帧"));
             bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
@@ -250,6 +254,7 @@ public final class MirrorSession {
                     try {
                         gpuTarget=new GpuDecodeTarget(gpu);
                         gpuFrames.attach(gpuTarget.surface());
+                        if (qianjiang) listener.startupStage("显卡解码 Surface 已绑定，等待首个画面发送");
                         listener.log("转码方式=显卡（仪表解码器 → SurfaceTexture → OpenGL → 编码器）");
                     } catch(RuntimeException e) {
                         if(gpuTarget!=null){

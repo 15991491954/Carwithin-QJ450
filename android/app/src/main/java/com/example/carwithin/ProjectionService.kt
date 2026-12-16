@@ -140,6 +140,7 @@ internal data class ProjectionState(
     val width: Int = InstrumentOutput.WIDTH,
     val height: Int = InstrumentOutput.HEIGHT,
     val outputRunning: Boolean = false,
+    val instrumentStartup: InstrumentStartupProgress? = null,
     val testPattern: Boolean = false,
     val fps: Int = DEFAULT_CARLIFE_FPS,
     val resolutionMode: CarLifeResolutionMode = DEFAULT_CARLIFE_RESOLUTION_MODE,
@@ -324,6 +325,32 @@ class ProjectionService : Service() {
     private var autoOutput = false
     private var ninebotRecoveryAttempts = 0
     private val qjRecovery = QjRouteRecovery()
+    private val instrumentStartup = InstrumentStartup()
+
+    private fun beginInstrumentStartup() {
+        if (state.value.model != InstrumentModel.QJ_SAISAI450_5 || instrumentStartup.progress != null) return
+        val id = instrumentStartup.begin(SystemClock.elapsedRealtime())
+        mutableState.update { it.copy(instrumentStartup = instrumentStartup.progress) }
+        record("赛450 启动进展 #$id 开始，elapsed=${SystemClock.elapsedRealtime()}ms")
+        main.postDelayed({
+            val current = instrumentStartup.progress
+            if (current?.id == id) startupStage(current.message + "，用时较长，可停止后重试", id)
+        }, 15_000)
+    }
+
+    private fun startupStage(message: String, id: Long? = instrumentStartup.progress?.id) {
+        val current = instrumentStartup.progress ?: return
+        if (current.id != id) return
+        instrumentStartup.stage(current.id, message)
+        mutableState.update { it.copy(instrumentStartup = instrumentStartup.progress) }
+        record("赛450 启动进展 #${current.id} +${SystemClock.elapsedRealtime() - current.startedAt}ms $message")
+    }
+
+    private fun endInstrumentStartup(reason: String) {
+        instrumentStartup.progress?.let { startupStage(reason, it.id) }
+        instrumentStartup.end()
+        mutableState.update { it.copy(instrumentStartup = null) }
+    }
     private val retryQjRoute = Runnable {
         if (source != null && autoOutput && !manualInstrumentDisconnect && route == null &&
             state.value.model == InstrumentModel.QJ_SAISAI450_5 && !state.value.connecting) {
@@ -339,12 +366,15 @@ class ProjectionService : Service() {
 
     private fun scheduleQjRetry(delayMs: Long?) {
         if (delayMs == null) {
+            endInstrumentStartup("自动重连次数已达上限")
             val message = "赛450 自动重连已达上限，请手动连接仪表"
             mutableState.update { it.copy(output = message) }
             record(LogLevel.WARN, message)
             return
         }
         main.removeCallbacks(retryQjRoute)
+        beginInstrumentStartup()
+        startupStage("等待自动重连，${delayMs}ms后查找仪表")
         record(LogLevel.WARN, "赛450 P2P 自动重连，${delayMs}ms 后尝试（第${qjRecovery.attempts}/${AutomaticReconnectPolicy.MAX_ATTEMPTS}次）")
         main.postDelayed(retryQjRoute, delayMs)
     }
@@ -470,6 +500,7 @@ class ProjectionService : Service() {
                     output = if (next == null && autoOutput) "等待连接仪表" else it.output,
                 ) }
                 if (next != null) {
+                    startupStage("Wi-Fi 路由已核对，正在协商仪表")
                     manualInstrumentDisconnect = false
                     main.removeCallbacks(retryQjRoute)
                     qjRecovery.connected()
@@ -505,6 +536,7 @@ class ProjectionService : Service() {
             override fun connectionStatus(message: String, connecting: Boolean) {
                 if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
+                if (connecting) startupStage(message)
             }
         })
         val notifications = getSystemService(NotificationManager::class.java)
@@ -636,6 +668,7 @@ class ProjectionService : Service() {
     }
 
     internal fun disconnect() {
+        endInstrumentStartup("用户断开仪表")
         cancelQjRecovery()
         if (state.value.model == InstrumentModel.QJ_SAISAI450_5) autoOutput = false
         manualInstrumentDisconnect = true
@@ -797,6 +830,7 @@ class ProjectionService : Service() {
         vehicleNavigationReady = false
         canReconnectVehicleWifi = canReconnect
         pendingVehicleTarget = null
+        if (autoOutput) beginInstrumentStartup()
         val retryStarterRestart = host == LocalCarLifeHost.BAIDU_CARLIFE && Build.MANUFACTURER.equals("samsung", ignoreCase = true)
         connectCarLifeSource(host, retryStarterRestart)
         if (needsVehicleNavigation) {
@@ -905,9 +939,16 @@ class ProjectionService : Service() {
         }
         mutableState.update { it.copy(output = message) }
         record("CarLife 自动输出 · " + message)
+        if (state.value.model == InstrumentModel.QJ_SAISAI450_5) {
+            if (target == null || !canReconnect) endInstrumentStartup(message) else startupStage(message)
+        }
         if (route == null && target != null && canReconnect && !state.value.connecting) {
+            if (state.value.model == InstrumentModel.QJ_SAISAI450_5 && !p2p.ready()) {
+                endInstrumentStartup("P2P 服务不可用")
+                return
+            }
             if (retry && !p2p.ready()) return
-            if (retry) qjRecovery.searchStarted()
+            if (state.value.model == InstrumentModel.QJ_SAISAI450_5) qjRecovery.searchStarted()
             p2p.connect(target, true)
         }
     }
@@ -949,14 +990,14 @@ class ProjectionService : Service() {
         cancelQjRecovery()
         manualInstrumentDisconnect = false
         autoOutput = true
+        beginInstrumentStartup()
         record("赛450 用户请求投送：路由=${route != null}，可重连=$canReconnectVehicleWifi")
-        // Track this initial search too, so a failed search can consume the bounded retry budget.
-        if (route == null) qjRecovery.searchStarted()
         prepareInstrument(canReconnectVehicleWifi)
     }
 
     private fun finishSource(session: CarLifeSession, message: String) {
         if (source !== session) return
+        endInstrumentStartup(message)
         cancelQjRecovery()
         source = null
         stopBrowser()
@@ -1008,6 +1049,8 @@ class ProjectionService : Service() {
         } else preset
         var failed: String? = null
         val gpuTranscode = !testPattern && usesGpuTranscode(model, settings.transcodeMode)
+        if (!testPattern && model == InstrumentModel.QJ_SAISAI450_5) beginInstrumentStartup()
+        val startupId = instrumentStartup.progress?.id
         if (model == InstrumentModel.QJ_SAISAI450_5 && !testPattern) {
             record("仪表转码方式设置：${settings.transcodeMode.title}" + if (gpuTranscode) "（先用显卡，失败自动改用兼容）" else "（CPU 位图）")
         }
@@ -1015,6 +1058,16 @@ class ProjectionService : Service() {
             this, target, profile, if (testPattern) null else preview, displayArea(model),
             thinkerRideBle = thinkerRideBle,
             gpuTranscode = gpuTranscode,
+            onStartupStage = { stage ->
+                main.post { if (output === session) startupStage(stage, startupId) }
+            },
+            onFirstFrameSent = {
+                main.post {
+                    if (output === session && instrumentStartup.progress?.id == startupId) {
+                        endInstrumentStartup("首个非空画面已写入并 flush 完成")
+                    }
+                }
+            },
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -1088,6 +1141,7 @@ class ProjectionService : Service() {
     }
 
     internal fun pauseOutput() {
+        endInstrumentStartup("用户停止仪表投屏")
         cancelQjRecovery()
         autoOutput = false
         endVehicleNavigation()
@@ -1103,6 +1157,7 @@ class ProjectionService : Service() {
 
     private fun stopOutput(message: String = "投屏已停止") {
         val session = output ?: return
+        endInstrumentStartup(message)
         // 诊断：此前只写进界面状态，日志里看不到是谁、因为什么停止了仪表输出。
         val caller = Throwable().stackTrace.drop(1).firstOrNull { it.methodName != "stopOutput\$default" }
             ?.let { "${it.methodName}:${it.lineNumber}" } ?: "?"
@@ -1617,6 +1672,7 @@ class ProjectionService : Service() {
                     dispatch {
                         mutableState.update { it.copy(pictureReady = true) }
                         record("CarLife 已接收首个完整关键帧")
+                        startupStage("CarLife 首个完整关键帧已收到")
                     }
                 }
                 browserAvc?.offer(bytes, key, sps, pps, width, height, lastPts)

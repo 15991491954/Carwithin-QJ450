@@ -1082,6 +1082,7 @@ class MainActivity : ComponentActivity() {
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 ModelSelector(service, state)
+                InstrumentStartupIndicator(state.instrumentStartup)
                 Button(
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
@@ -1386,9 +1387,10 @@ class MainActivity : ComponentActivity() {
         if (state.model.usesThinkerRide) ThinkerRideDashboard(service, state)
         if (state.model.usesEasyConnBle) EasyConnBleDashboard(service, state)
         Group("投屏") {
+            InstrumentStartupIndicator(state.instrumentStartup)
             Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
             Rule()
-            if (state.outputRunning) {
+            if (state.outputRunning || state.instrumentStartup != null) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
             } else {
                 if (!state.connected || !state.carLifeRunning) {
@@ -1664,6 +1666,18 @@ private val Red = UiColor(0xFFBA3650)
 private val Purple = UiColor(0xFF9E33B7)
 private val Green = UiColor(0xFF357E46)
 private val Gray = UiColor(0xFF686870)
+
+@Composable
+internal fun InstrumentStartupIndicator(progress: InstrumentStartupProgress?) {
+    if (progress == null) return
+    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        androidx.compose.material3.CircularProgressIndicator(
+            modifier = Modifier.size(20.dp).semantics { contentDescription = "正在连接仪表" },
+            strokeWidth = 2.dp)
+        Text(progress.message, style = MaterialTheme.typography.bodyMedium)
+    }
+}
 
 @Composable
 private fun NavigationButton(

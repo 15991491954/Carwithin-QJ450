@@ -310,6 +310,8 @@ internal class InstrumentOutput(
     onTransportLost: (String) -> Unit,
     onPerf: (OutputPerf) -> Unit = {},
     gpuTranscode: Boolean = false,
+    onStartupStage: (String) -> Unit = {},
+    onFirstFrameSent: () -> Unit = {},
 ) {
     @Volatile var bitmapTarget: H264Decoder.BitmapTarget? = null
         private set
@@ -323,6 +325,8 @@ internal class InstrumentOutput(
             if (!message.startsWith("RTCP #") && !message.startsWith("KCP待确认")) onLog(message)
         }
         override fun stats(message: String) = onStatus(message)
+        override fun startupStage(stage: String) = onStartupStage(stage)
+        override fun firstFrameSent() = onFirstFrameSent()
         override fun finished() = onFinished(null)
         override fun finished(reason: String?) = onFinished(reason)
         override fun transportLost(reason: String) = onTransportLost(reason)

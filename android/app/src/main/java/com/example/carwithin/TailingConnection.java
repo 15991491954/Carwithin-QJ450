@@ -107,6 +107,7 @@ final class TailingConnection implements AutoCloseable {
             threads.execute(()->accept(server,port));
         }
         listener.stats(brand()+" Wi-Fi 已连接 · 正在协商投屏会话");
+        if (profile.qianjiang()) listener.startupStage("正在唤醒仪表服务 TCP 10930");
         listener.step("EasyConn 监听端口", "本地 "+route.local()+" 的 10922/10921/10920 已就绪，仪表地址 "+route.remote());
         int probes = 0;
         for (int attempt=1; ; attempt++) {
@@ -158,6 +159,7 @@ final class TailingConnection implements AutoCloseable {
         IOException startupProblem=startupProblem(failure,cancelled,closed,brand(),profile.qianjiang());
         if(startupProblem!=null) throw startupProblem;
         listener.ok(brand()+"投屏会话", "已就绪：TCP"+videoPort()+"，等待仪表逐帧请求");
+        if (profile.qianjiang()) listener.startupStage("仪表通道已就绪，等待画面编码");
     }
 
     private synchronized boolean canProbe() {
@@ -266,6 +268,7 @@ final class TailingConnection implements AutoCloseable {
                 Socket s=track(server.accept());
                 if(!route.remote().equals(s.getInetAddress())){listener.warn("EasyConn 拒绝来源", s.getInetAddress()+"（期望 "+route.remote()+"）TCP "+port);s.close();continue;}
                 synchronized (this) { callbackAccepted = true; }
+                if (profile.qianjiang()) listener.startupStage("仪表 TCP "+port+" 已回连");
                 listener.step("EasyConn 仪表回连", "TCP "+port+" 来自 "+s.getInetAddress());
                 s.setTcpNoDelay(true);s.setSoTimeout(10000);
                 try{s.setKeepAlive(true);}catch(IOException ignored){}
@@ -446,11 +449,14 @@ final class TailingConnection implements AutoCloseable {
                 } else {
                     out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(frame.length).array());
                     out.write(frame);
+                }
+                out.flush();
+                if (frame != null) {
                     avcLogs++;
+                    if (avcLogs == 1) listener.firstFrameSent();
                     if(avcLogs<=3 || avcLogs%200==0)
                         listener.step("EasyConn 画面帧", "第"+avcLogs+"帧，"+frame.length+" 字节"+(Avc.hasNal(frame,5)?"（关键帧）":"")+"；"+frameMailbox.summary()+"；回零 "+idleReplies+" 次");
                 }
-                out.flush();
                 if(entry!=null && entry.sourceNs>0)
                     endToPhone.addElapsed(entry.sourceNs,android.os.SystemClock.elapsedRealtimeNanos());
                 if(frame!=null) {
@@ -830,6 +836,7 @@ final class TailingConnection implements AutoCloseable {
                         +((supportFunction&0x00000001)!=0?" 支持触控输入":"");
                     listener.ok("EasyConn 仪表身份", "HUID "+identity.length()+" 字节，"+caps+"，已回应 RSA-2048 公钥");
                     identified.countDown();
+                    if (profile.qianjiang()) listener.startupStage("仪表身份已核对，等待媒体配置");
                     listener.log(profile.qianjiang()?"EasyConn 仪表已识别，身份内容已隐藏":"EasyConn 仪表已识别："+identity);
                     continue;
                 }
@@ -1157,7 +1164,10 @@ final class TailingConnection implements AutoCloseable {
                     listener.log("EasyConn → 已发 0x201d0 SWITCH_FRONT");
                 }
             }
-            if (request.command()==112) mediaStarted.countDown();
+            if (request.command()==112) {
+                mediaStarted.countDown();
+                if (profile.qianjiang()) listener.startupStage("媒体启动已回应，等待首帧");
+            }
         }
     }
 
@@ -1250,6 +1260,7 @@ final class TailingConnection implements AutoCloseable {
                     out.write(annexB);
                     out.flush();
                     avcLogs++;
+                    if (avcLogs == 1) listener.firstFrameSent();
                     if (avcLogs<=3 || avcLogs%200==0)
                         listener.step("EasyConn 画面帧", "推模式第"+avcLogs+"帧，"+annexB.length+" 字节");
                     return;

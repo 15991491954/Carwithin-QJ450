@@ -12,6 +12,43 @@ import java.net.Inet4Address
 import java.net.InetAddress
 
 class InstrumentOutputResumeTest {
+    @Test fun loadingWaitsForActualFirstFrameAndIgnoresOldOutput() {
+        lateinit var firstListener: MirrorSession.Listener
+        lateinit var currentListener: MirrorSession.Listener
+        val release = CountDownLatch(1)
+        withService(afterIdle = { service ->
+            firstListener.firstFrameSent()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertNotNull(service.state.value.instrumentStartup)
+            }
+            currentListener.firstFrameSent()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertNull(service.state.value.instrumentStartup)
+            }
+            release.countDown()
+        }) { service ->
+            source(service)
+            val address = InetAddress.getByName("127.0.0.1") as Inet4Address
+            set(service, "route", P2pController.Route(Target("qj5inch-test", "02:00:00:00:00:01"), "lo", address, address, null))
+            // Keep networking out of this service callback test. Its executor remains serial.
+            val sender = field(service, "sender") as java.util.concurrent.ExecutorService
+            sender.execute { release.await(8, TimeUnit.SECONDS) }
+            try {
+                service.startOutput(false)
+                val output = field(service, "output")!!
+                val session = field(output, "session")!!
+                firstListener = field(session, "listener") as MirrorSession.Listener
+                assertNotNull(service.state.value.instrumentStartup)
+                service.pauseOutput()
+                assertNull(service.state.value.instrumentStartup)
+                service.startOutput(false)
+                currentListener = field(field(field(service, "output")!!, "session")!!, "listener") as MirrorSession.Listener
+                assertNotNull(service.state.value.instrumentStartup)
+            } catch (error: Throwable) { release.countDown(); throw error }
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+    }
+
     @Test fun resumeRestoresIntentAndLateRouteLossSchedulesRecovery() = withService { service ->
         source(service)
         val address = InetAddress.getByName("127.0.0.1") as Inet4Address
@@ -64,7 +101,7 @@ class InstrumentOutputResumeTest {
         state.value = state.value.copy(model = InstrumentModel.QJ_SAISAI450_5, carLifeRunning = true)
     }
 
-    private fun withService(block: (ProjectionService) -> Unit) {
+    private fun withService(afterIdle: (ProjectionService) -> Unit = {}, block: (ProjectionService) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val ready = CountDownLatch(1)
@@ -80,6 +117,7 @@ class InstrumentOutputResumeTest {
         try {
             assertTrue(ready.await(5, TimeUnit.SECONDS))
             instrumentation.runOnMainSync { block(service) }
+            afterIdle(service)
         } finally {
             instrumentation.runOnMainSync { service.stopCarLife(); context.unbindService(connection) }
             instrumentation.waitForIdleSync()

@@ -39,6 +39,7 @@ class QjDashboardVideoTest {
                     if (message.contains("探测 10930") && message.contains("连接失败")) refused.countDown()
                 }
                 override fun finished() { events.add("finished") }
+                override fun firstFrameSent() { events.add("firstFrame") }
                 override fun transportLost(reason: String) { events.add("lost") }
             })
         try {
@@ -98,7 +99,7 @@ class QjDashboardVideoTest {
                     }
                 }
             }
-            assertEquals(logs.joinToString("\n"), listOf("finished"), events.toList())
+            assertEquals(logs.joinToString("\n"), listOf("firstFrame", "finished"), events.toList())
             val summary = logs.filter { it.startsWith("EasyConn 命令汇总") }
             assertEquals(1, summary.size)
             assertTrue(summary.single().contains("10922=[0x10010]"))
