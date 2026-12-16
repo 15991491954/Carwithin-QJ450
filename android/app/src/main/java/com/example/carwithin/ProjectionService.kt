@@ -1602,6 +1602,8 @@ class ProjectionService : Service() {
                 return
             }
             dispatch {
+                // 同一个 CarLife 会话可能已重建仪表解码器，旧位图错误不能关闭新输出。
+                if (synchronized(this) { decoder !== instrumentDecoder }) return@dispatch
                 record(LogLevel.ERROR, "仪表位图解码器失败（$progress），停止仪表输出 · $message")
                 stopOutput("仪表转码失败 · " + message)
             }
