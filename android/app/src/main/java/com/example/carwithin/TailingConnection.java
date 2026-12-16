@@ -58,6 +58,10 @@ final class TailingConnection implements AutoCloseable {
     }
     /** elapsedRealtime of the last 0x72 pull request (diagnostics). */
     private volatile long lastPullAt;
+    private volatile long lastFrameSentAt;
+    private volatile String outputMode="准备中";
+    void outputMode(String mode) { outputMode=mode; }
+    private String age(long now, long at) { return at==0?"无":Math.max(0,now-at)+"ms"; }
     /** True once after the frame queue overflowed; MirrorSession then asks the encoder for an IDR. */
     boolean takeKeyFrameRequest(){return frameMailbox.takeKeyFrameRequest();}
     /**
@@ -452,6 +456,7 @@ final class TailingConnection implements AutoCloseable {
                 }
                 out.flush();
                 if (frame != null) {
+                    lastFrameSentAt=android.os.SystemClock.elapsedRealtime();
                     avcLogs++;
                     if (avcLogs == 1) listener.firstFrameSent();
                     if(avcLogs<=3 || avcLogs%200==0)
@@ -1250,7 +1255,16 @@ final class TailingConnection implements AutoCloseable {
             if (profile.qianjiang()) {
                 if (!pushMode) {
                     // 钱江拉帧模式：只允许 IDR 建立解码起点；待发 IDR 不能被后续增量帧覆盖。
-                    frameMailbox.offer(annexB,keyFrame,sourceNs);
+                    long sampledAt=android.os.SystemClock.elapsedRealtime();
+                    long pull=lastPullAt, sent=lastFrameSentAt;
+                    EasyConnFrameMailbox.Overflow event=frameMailbox.offer(annexB,keyFrame,sourceNs);
+                    if (event!=null) {
+                        listener.warn("EasyConn 队列溢出快照", "第"+event.sequence+"次，nano="+event.atNs+
+                            "，清理前达到"+event.depth+"帧/"+event.bytes+"字节，最老帧"+event.oldestAgeNs/1_000_000+
+                            "ms，原待IDR="+event.waitingForKeyFrame+"，入队前采样elapsed="+sampledAt+
+                            "ms，距拉帧="+age(sampledAt,pull)+"，距发送完成="+age(sampledAt,sent)+
+                            "，模式="+outputMode+"；已清空并等待IDR");
+                    }
                     return;
                 }
                 // 钱江推帧模式（wantFps != 0）：不等请求，直接连续发送。
@@ -1260,6 +1274,7 @@ final class TailingConnection implements AutoCloseable {
                     out.write(annexB);
                     out.flush();
                     avcLogs++;
+                    lastFrameSentAt=android.os.SystemClock.elapsedRealtime();
                     if (avcLogs == 1) listener.firstFrameSent();
                     if (avcLogs<=3 || avcLogs%200==0)
                         listener.step("EasyConn 画面帧", "推模式第"+avcLogs+"帧，"+annexB.length+" 字节");

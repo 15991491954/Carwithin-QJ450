@@ -268,6 +268,7 @@ public final class MirrorSession {
                 }
             }
             boolean gpuFresh=false;long gpuCardVersion=Long.MIN_VALUE,sourceOffset=0;
+            if (qianjiang) pxc.outputMode(gpuTarget==null?"兼容":"显卡");
             int[] gpuLastLayout=null;String gpuLayoutText="";RuntimeException gpuFailure=null;
             NinebotProtocol protocol=new NinebotProtocol();MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             Kcp kcp=null;
@@ -386,6 +387,7 @@ public final class MirrorSession {
                     long sourceCount=source.freshFrames();
                     sourceOffset=sourceCount<0?0:Math.max(0,sourceFrames-sourceCount);
                     gpuTarget=null;gpuFrames=null;gpuFresh=false;gpuFailure=null;
+                    if (qianjiang) pxc.outputMode("兼容（显卡回退）");
                 }
                 int output;
                 while((output=codec.dequeueOutputBuffer(info,0))!=MediaCodec.INFO_TRY_AGAIN_LATER) {
@@ -463,7 +465,7 @@ public final class MirrorSession {
                 // 拉帧队列积压溢出后只请求一次恢复关键帧（正常情况下仍只由 i-frame-interval 产生关键帧）。
                 if(pxc!=null && pxc.takeKeyFrameRequest()) {
                     Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);
-                    listener.log("EasyConn 拉帧队列：积压超过 "+EasyConnFrameMailbox.MAX_PENDING_FRAMES+" 帧已整组丢弃，已请求编码器立即出关键帧");
+                    listener.log("EasyConn 拉帧队列：积压达到 "+EasyConnFrameMailbox.MAX_PENDING_FRAMES+" 帧已整组丢弃，已请求编码器立即出关键帧");
                 }
                 if(pxc!=null && now>=nextVideoReport) {
                     long span=Math.max(1,now-lastVideoReportAt);

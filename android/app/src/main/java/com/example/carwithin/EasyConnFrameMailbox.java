@@ -34,11 +34,20 @@ final class EasyConnFrameMailbox {
     private int droppedAfterOverflow;
     private int overflowResets;
     private int maxPending;
+    static final class Overflow {
+        final long atNs, bytes, oldestAgeNs;
+        final int depth, sequence;
+        final boolean waitingForKeyFrame;
+        Overflow(long atNs, long bytes, long oldestAgeNs, int depth, int sequence, boolean waiting) {
+            this.atNs=atNs; this.bytes=bytes; this.oldestAgeNs=oldestAgeNs;
+            this.depth=depth; this.sequence=sequence; this.waitingForKeyFrame=waiting;
+        }
+    }
 
     synchronized void offer(byte[] frame, boolean keyFrame) { offer(frame, keyFrame, 0L); }
 
-    synchronized void offer(byte[] frame, boolean keyFrame, long sourceNs) {
-        if (frame == null || frame.length == 0) return;
+    synchronized Overflow offer(byte[] frame, boolean keyFrame, long sourceNs) {
+        if (frame == null || frame.length == 0) return null;
         Entry entry = new Entry(frame, sourceNs, System.nanoTime());
         if (keyFrame) {
             keyFramesOffered++;
@@ -49,20 +58,25 @@ final class EasyConnFrameMailbox {
             pending.addLast(entry);
         } else {
             deltaFramesOffered++;
-            if (!hasSeenKeyFrame) { droppedBeforeKey++; return; }
-            if (waitingForKeyFrame) { droppedAfterOverflow++; return; }
+            if (!hasSeenKeyFrame) { droppedBeforeKey++; return null; }
+            if (waitingForKeyFrame) { droppedAfterOverflow++; return null; }
             pending.addLast(entry);
             if (pending.size() >= MAX_PENDING_FRAMES) {
+                long bytes=0;
+                for (Entry queued:pending) bytes+=queued.data.length;
+                Overflow event=new Overflow(entry.offeredNs,bytes,entry.offeredNs-pending.getFirst().offeredNs,
+                    pending.size(),overflowResets+1,waitingForKeyFrame);
                 droppedAfterOverflow += pending.size();
                 pending.clear();
                 waitingForKeyFrame = true;
                 keyFrameRequested = true;
                 overflowResets++;
                 maxPending = Math.max(maxPending, MAX_PENDING_FRAMES);
-                return;
+                return event;
             }
         }
         maxPending = Math.max(maxPending, pending.size());
+        return null;
     }
 
     synchronized byte[] take() {

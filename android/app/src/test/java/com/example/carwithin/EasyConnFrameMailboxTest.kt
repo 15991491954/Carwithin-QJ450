@@ -8,6 +8,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EasyConnFrameMailboxTest {
+    @Test fun concurrentConsumerCannotChangeAnAlreadyCapturedOverflow() {
+        val mailbox = EasyConnFrameMailbox()
+        mailbox.offer(frame(0x65), true)
+        repeat(10) { mailbox.offer(frame(0x41), false) }
+        val event = mailbox.offer(frame(0x41), false, 0L)!!
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            executor.submit { repeat(100) { mailbox.takeEntry() } }.get(2, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(12, event.depth)
+            assertEquals(60L, event.bytes)
+            assertEquals(12, mailbox.droppedAfterOverflow())
+        } finally { executor.shutdownNow() }
+    }
+    @Test fun overflowSnapshotCapturesQueueBeforeClearAndSurvivesLaterChanges() {
+        val mailbox = EasyConnFrameMailbox()
+        mailbox.offer(frame(0x65), true)
+        repeat(10) { assertNull(mailbox.offer(frame(0x41), false, 0L)) }
+        val event = mailbox.offer(frame(0x41), false, 0L)!!
+        assertEquals(12, event.depth)
+        assertEquals(60L, event.bytes)
+        assertTrue(event.oldestAgeNs >= 0)
+        assertFalse(event.waitingForKeyFrame)
+        assertEquals(1, event.sequence)
+        assertEquals(0, mailbox.pendingFrames())
+        mailbox.offer(frame(0x65), true)
+        repeat(10) { mailbox.offer(frame(0x41), false) }
+        val next = mailbox.offer(frame(0x41), false, 0L)!!
+        assertEquals(2, next.sequence)
+        assertEquals(12, event.depth)
+        assertTrue(mailbox.takeKeyFrameRequest())
+    }
     private fun frame(tag: Int) = byteArrayOf(0, 0, 0, 1, tag.toByte())
 
     @Test
