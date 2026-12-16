@@ -486,6 +486,7 @@ class ProjectionService : Service() {
         vehicleBle.useSize(state.value.model)
         p2p = P2pController(this, object : P2pController.Listener {
             override fun protectOtherGroups() = state.value.model == InstrumentModel.QJ_SAISAI450_5
+            override fun advanceOnPeerEvent() = state.value.model == InstrumentModel.QJ_SAISAI450_5
             override fun log(message: String) = record(message)
             override fun peers(peers: List<WifiP2pDevice>) = mutableState.update { it.copy(peers = peers) }
             override fun route(next: P2pController.Route?) {

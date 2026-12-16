@@ -22,6 +22,7 @@ public final class P2pController {
         void connectionStatus(String message, boolean connecting);
         default void connectionFailed() {}
         default boolean protectOtherGroups() { return false; }
+        default boolean advanceOnPeerEvent() { return false; }
     }
     private final Context context;
     private final Listener listener;
@@ -33,6 +34,7 @@ public final class P2pController {
     private int generation, verification;
     private boolean closed, connecting, awaitingGroup;
     private boolean requestedConnection;
+    private long searchDeadline;
     /** A cancelled request may already have formed a group before its callback arrives. */
     private Target releaseTarget;
     private final BroadcastReceiver receiver=new BroadcastReceiver() {
@@ -86,9 +88,20 @@ public final class P2pController {
     }
 
     private void refreshPeers() {
+        int gen=generation;
         if(ready())manager.requestPeers(channel,list->{
-            if(closed)return;
+            if(!current(gen))return;
             listener.peers(new ArrayList<>(list.getDeviceList()));
+            if(listener.advanceOnPeerEvent() && connecting && searchDeadline>0 &&
+                    SystemClock.elapsedRealtime()<searchDeadline) {
+                for(WifiP2pDevice peer:list.getDeviceList()) {
+                    if(target!=null && target.matches(peer.deviceName,peer.deviceAddress)) {
+                        listener.log("P2P 发现事件已找到目标，立即发起连接");
+                        startConnect(gen,peer.deviceAddress);
+                        return;
+                    }
+                }
+            }
             if(!connecting && route==null)listener.connectionStatus(
                     list.getDeviceList().isEmpty()?"正在查找设备，请确认仪表已开启投屏":"请选择要连接的仪表",false);
         });
@@ -99,6 +112,7 @@ public final class P2pController {
         if(route!=null && route.target().equals(wanted))return;
         int gen=++generation;
         requestedConnection=false;
+        searchDeadline=0;
         target=wanted;
         invalidate();
         connecting=true;
@@ -129,9 +143,10 @@ public final class P2pController {
     }
 
     private void findTarget(int gen, long deadline, boolean startDiscovery) {
-        if(!current(gen))return;
+        if(!current(gen)||!connecting||requestedConnection||awaitingGroup)return;
+        searchDeadline=deadline;
         manager.requestPeers(channel,list->{
-            if(!current(gen))return;
+            if(!current(gen)||!connecting||requestedConnection||awaitingGroup)return;
             for(WifiP2pDevice peer:list.getDeviceList()) {
                 if(target.matches(peer.deviceName,peer.deviceAddress)) {
                     startConnect(gen,peer.deviceAddress);
@@ -148,6 +163,8 @@ public final class P2pController {
     }
 
     private void startConnect(int gen, String address) {
+        if(!current(gen)||!connecting||requestedConnection||awaitingGroup)return;
+        searchDeadline=0;
         WifiP2pConfig config=new WifiP2pConfig();
         config.deviceAddress=address;
         config.wps.setup=WpsInfo.PBC;
@@ -175,6 +192,7 @@ public final class P2pController {
         boolean failedSearch = connecting;
         if(requestedConnection)releaseTarget=target;
         requestedConnection=false;
+        searchDeadline=0;
         generation++;
         target=null;
         connecting=false;

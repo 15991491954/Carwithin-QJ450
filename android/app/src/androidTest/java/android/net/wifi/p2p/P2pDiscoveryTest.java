@@ -1,0 +1,99 @@
+package android.net.wifi.p2p;
+
+import android.content.ContextWrapper;
+import android.content.pm.PackageManager;
+import com.example.carwithin.P2pController;
+import com.example.carwithin.Target;
+import java.lang.reflect.*;
+import java.util.*;
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class P2pDiscoveryTest {
+    @Test public void peerEventAdvancesCurrentSearchOnlyOnce() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.queries = new ArrayList<>();
+        P2pController controller = controller(manager, true);
+        invoke(controller, "findTarget", new Class[]{int.class,long.class,boolean.class}, 0, Long.MAX_VALUE, false);
+        invoke(controller, "refreshPeers", new Class[]{});
+        manager.queries.get(1).onPeersAvailable(peers());
+        assertEquals("peer event still waits for polling", 1, manager.connects);
+        // The previous poll returns while the manager's connect callback is still outstanding.
+        manager.queries.get(0).onPeersAvailable(peers());
+        invoke(controller, "refreshPeers", new Class[]{});
+        manager.queries.get(2).onPeersAvailable(peers());
+        assertEquals(1, manager.connects);
+    }
+
+    @Test public void staleEventAndOtherModelsCannotAdvanceSearch() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.queries = new ArrayList<>();
+        P2pController controller = controller(manager, true);
+        invoke(controller, "findTarget", new Class[]{int.class,long.class,boolean.class}, 0, Long.MAX_VALUE, false);
+        invoke(controller, "refreshPeers", new Class[]{});
+        set(controller, "generation", 1);
+        manager.queries.get(1).onPeersAvailable(peers());
+        assertEquals(0, manager.connects);
+        controller = controller(manager, false);
+        invoke(controller, "findTarget", new Class[]{int.class,long.class,boolean.class}, 0, Long.MAX_VALUE, false);
+        invoke(controller, "refreshPeers", new Class[]{});
+        manager.queries.get(3).onPeersAvailable(peers());
+        assertEquals(0, manager.connects);
+    }
+
+    private P2pController controller(RecordingManager manager, boolean qj) throws Exception {
+        P2pController controller = allocate(P2pController.class);
+        set(controller, "manager", manager);
+        set(controller, "context", allocate(PermittedContext.class));
+        set(controller, "channel", allocate(WifiP2pManager.Channel.class));
+        set(controller, "target", new Target("qj5inch-test", "02:00:00:00:00:01"));
+        set(controller, "connecting", true);
+        set(controller, "listener", new P2pController.Listener() {
+            public void log(String message) {}
+            public void peers(List<WifiP2pDevice> peers) {}
+            public void route(P2pController.Route route) {}
+            public void connectionStatus(String message, boolean connecting) {}
+            public boolean protectOtherGroups() { return qj; }
+            public boolean advanceOnPeerEvent() { return qj; }
+        });
+        return controller;
+    }
+    private WifiP2pDeviceList peers() throws Exception {
+        PeerList list = allocate(PeerList.class);
+        WifiP2pDevice peer = allocate(WifiP2pDevice.class);
+        peer.deviceName = "qj5inch-test";
+        peer.deviceAddress = "02:00:00:00:00:01";
+        list.peers = List.of(peer);
+        return list;
+    }
+    private static void invoke(Object target, String name, Class[] types, Object... args) throws Exception {
+        Method method = target.getClass().getDeclaredMethod(name, types);
+        method.setAccessible(true);
+        method.invoke(target, args);
+    }
+    private static void set(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target,value);
+    }
+    private static <T> T allocate(Class<T> type) throws Exception {
+        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+        Field field = unsafe.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
+    }
+    static class PermittedContext extends ContextWrapper {
+        PermittedContext() { super(null); }
+        @Override public int checkSelfPermission(String permission) { return PackageManager.PERMISSION_GRANTED; }
+    }
+    static class PeerList extends WifiP2pDeviceList {
+        Collection<WifiP2pDevice> peers;
+        @Override public Collection<WifiP2pDevice> getDeviceList() { return peers; }
+    }
+    static class RecordingManager extends WifiP2pManager {
+        List<PeerListListener> queries;
+        int connects;
+        @Override public void requestPeers(Channel channel, PeerListListener listener) { queries.add(listener); }
+        @Override public void connect(Channel channel, WifiP2pConfig config, ActionListener listener) { connects++; }
+    }
+}
