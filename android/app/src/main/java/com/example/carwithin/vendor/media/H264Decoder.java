@@ -78,6 +78,7 @@ public final class H264Decoder {
     private volatile boolean resetForKeyFrame;
     private final DecoderRecoveryGate recoveryGate = new DecoderRecoveryGate();
     private final BitmapFrameRateGate bitmapFrameRateGate;
+    private final QjBitmapRows bitmapRows;
     /** 显卡转码模式的输出 Surface（null = CPU 位图模式）。 */
     private final android.view.Surface outputSurface;
     /** 显卡模式：接收线程上 releaseOutputBuffer(render=true) 的耗时，用于确认接收线程不被阻塞。 */
@@ -140,6 +141,11 @@ public final class H264Decoder {
      * （SurfaceTexture），不做 YUV→位图、不调用 onBitmap。为 null 时与原有 CPU 路径完全相同。
      */
     public H264Decoder(Listener listener, int maxBitmapFps, android.view.Surface outputSurface) {
+        this(listener, maxBitmapFps, outputSurface, false);
+    }
+
+    public H264Decoder(Listener listener, int maxBitmapFps, android.view.Surface outputSurface, boolean qj450) {
+        bitmapRows = qj450 && outputSurface == null ? new QjBitmapRows() : null;
         this.listener = listener;
         this.bitmapFrameRateGate = new BitmapFrameRateGate(maxBitmapFps);
         this.outputSurface = outputSurface;
@@ -393,6 +399,13 @@ public final class H264Decoder {
             int vRowStride = vp.getRowStride();
             int vPixStride = vp.getPixelStride();
 
+            if (bitmapRows != null) {
+                lastLuma = bitmapRows.convert(yb, yRowStride, yPixStride, ub, uRowStride, uPixStride,
+                        vb, vRowStride, vPixStride, crop.left, crop.top, w, h, argb);
+                bitmap.setPixels(argb, 0, w, 0, 0, w, h);
+                listener.onBitmap(bitmap, ptsUs);
+                return true;
+            }
             long sumY = 0;
             int idx = 0;
             for (int y = 0; y < h; y++) {
@@ -427,7 +440,7 @@ public final class H264Decoder {
     }
 
     /** BT.601 limited range YUV → ARGB。 */
-    private static int yuv2rgb(int y, int u, int v) {
+    static int yuv2rgb(int y, int u, int v) {
         int c = y - 16;
         if (c < 0) {
             c = 0;

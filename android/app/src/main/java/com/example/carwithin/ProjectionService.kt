@@ -1653,7 +1653,7 @@ class ProjectionService : Service() {
 
         /** 赛450 显卡转码时解码到编码线程提供的 Surface；否则为原 CPU 位图解码器。 */
         private fun newInstrumentDecoder(): H264Decoder =
-            gpuBridge.surface?.let { H264Decoder(this, instrumentDecodeFps, it) } ?: H264Decoder(this, instrumentDecodeFps)
+            H264Decoder(this, instrumentDecodeFps, gpuBridge.surface, state.value.model == InstrumentModel.QJ_SAISAI450_5)
 
         @Synchronized
         private fun recreateInstrumentDecoder(clearPreview: Boolean) {
