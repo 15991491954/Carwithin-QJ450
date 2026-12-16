@@ -21,6 +21,7 @@ public final class P2pController {
         void route(Route route);
         void connectionStatus(String message, boolean connecting);
         default void connectionFailed() {}
+        default boolean protectOtherGroups() { return false; }
     }
     private final Context context;
     private final Listener listener;
@@ -31,6 +32,7 @@ public final class P2pController {
     private Route route;
     private int generation, verification;
     private boolean closed, connecting, awaitingGroup;
+    private boolean requestedConnection;
     private final BroadcastReceiver receiver=new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             String a=i.getAction();
@@ -94,6 +96,7 @@ public final class P2pController {
         if(!ready() || connecting)return;
         if(route!=null && route.target().equals(wanted))return;
         int gen=++generation;
+        requestedConnection=false;
         target=wanted;
         invalidate();
         connecting=true;
@@ -106,6 +109,8 @@ public final class P2pController {
             } else if(matchesGroup(group)) {
                 awaitingGroup=true;
                 verify(gen);
+            } else if(listener.protectOtherGroups()) {
+                fail("已有其他 P2P 连接，请先在系统中断开后再连接仪表");
             } else if(automatic) {
                 fail("已有其他 P2P 连接，请手动扫描并选择仪表");
             } else {
@@ -115,8 +120,9 @@ public final class P2pController {
         });
         main.postDelayed(()->{
             if(!current(gen) || !connecting)return;
+            boolean cancel=requestedConnection || !listener.protectOtherGroups();
             fail("P2P 连接超时，请检查仪表投屏模式后重试");
-            if(ready())manager.cancelConnect(channel,null);
+            if(cancel && ready())manager.cancelConnect(channel,null);
         },30000);
     }
 
@@ -145,6 +151,7 @@ public final class P2pController {
         config.wps.setup=WpsInfo.PBC;
         config.groupOwnerIntent=0;
         updateStatus("正在连接 "+target.name()+"，请留意系统提示");
+        requestedConnection=true;
         manager.connect(channel,config,action("连接请求",()->{
             awaitingGroup=true;
             verify(gen);
@@ -164,6 +171,7 @@ public final class P2pController {
 
     private void fail(String message) {
         boolean failedSearch = connecting;
+        requestedConnection=false;
         generation++;
         target=null;
         connecting=false;
@@ -233,18 +241,30 @@ public final class P2pController {
     private void invalidate(){verification++;route=null;listener.route(null);}
     void cancelSearch() {
         if(!connecting)return;
+        boolean cancel=requestedConnection;
         connecting=false;
         fail("已取消 P2P 重连");
-        if(ready())manager.cancelConnect(channel,null);
+        if(cancel && ready())manager.cancelConnect(channel,null);
+    }
+    static boolean canReleaseGroup(Target requested, boolean phoneOwnsGroup, String name, String network, String address) {
+        return requested != null && !phoneOwnsGroup && requested.matchesOwner(name,network,address);
     }
     public void disconnect() {
+        boolean protect=listener.protectOtherGroups();
+        Target previous=requestedConnection ? target : null;
+        boolean pending=connecting;
         fail("已断开 P2P");
-        if(ready()){
-            manager.cancelConnect(channel,null);
-            manager.requestGroupInfo(channel,group->{
-                if(target==null && group!=null)manager.removeGroup(channel,null);
-            });
-        }
+        int gen=generation;
+        if((protect && previous==null) || !ready())return;
+        if(!protect || pending)manager.cancelConnect(channel,null);
+        manager.requestGroupInfo(channel,group->{
+            if(!current(gen) || target!=null || group==null)return;
+            WifiP2pDevice owner=group.getOwner();
+            if(!protect || (owner!=null && canReleaseGroup(previous,group.isGroupOwner(),
+                    owner.deviceName,group.getNetworkName(),owner.deviceAddress))) {
+                manager.removeGroup(channel,null);
+            }
+        });
     }
     public void close() {
         generation++;closed=true;main.removeCallbacksAndMessages(null);invalidate();context.unregisterReceiver(receiver);
