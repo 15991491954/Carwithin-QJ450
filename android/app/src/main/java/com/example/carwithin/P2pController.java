@@ -98,7 +98,6 @@ public final class P2pController {
         if(!ready() || connecting)return;
         if(route!=null && route.target().equals(wanted))return;
         int gen=++generation;
-        releaseTarget=null;
         requestedConnection=false;
         target=wanted;
         invalidate();

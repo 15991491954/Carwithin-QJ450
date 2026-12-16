@@ -15,6 +15,23 @@ import static org.junit.Assert.*;
 public class P2pCancellationTest {
     private final Target dashboard = new Target("qj5inch-test", "02:00:00:00:00:01");
 
+    @Test public void retryingTheSameDashboardKeepsTheEarlierRequestOwnership() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.callbacks = new ArrayList<>();
+        P2pController controller = controller(manager);
+        set(controller, "connecting", false);
+        set(controller, "target", null);
+        set(controller, "requestedConnection", false);
+        set(controller, "releaseTarget", dashboard);
+        // Stop at the system query boundary to inspect the new attempt before callbacks arrive.
+        manager.queryFailure = new IllegalStateException("controlled query boundary");
+        assertThrows(IllegalStateException.class, () -> controller.connect(dashboard, true));
+        controller.disconnect();
+        assertEquals("retry discarded the prior request ownership", 1, manager.callbacks.size());
+        manager.callbacks.get(0).onGroupInfoAvailable(group(dashboard.mac()));
+        assertEquals(1, manager.removals);
+    }
+
     @Test public void cancellingSearchThenDisconnectingStillReleasesOurGroup() throws Exception {
         RecordingManager manager = allocate(RecordingManager.class);
         manager.callbacks = new ArrayList<>();
@@ -126,7 +143,15 @@ public class P2pCancellationTest {
     static class RecordingManager extends WifiP2pManager {
         List<GroupInfoListener> callbacks;
         int removals;
-        @Override public void requestGroupInfo(Channel channel, GroupInfoListener listener) { callbacks.add(listener); }
+        RuntimeException queryFailure;
+        @Override public void requestGroupInfo(Channel channel, GroupInfoListener listener) {
+            if (queryFailure != null) {
+                RuntimeException failure = queryFailure;
+                queryFailure = null;
+                throw failure;
+            }
+            callbacks.add(listener);
+        }
         @Override public void cancelConnect(Channel channel, ActionListener listener) {}
         @Override public void removeGroup(Channel channel, ActionListener listener) { removals++; }
     }
