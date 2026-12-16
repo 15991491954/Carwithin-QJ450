@@ -7,6 +7,38 @@ import org.junit.Test
 
 class AutomaticReconnectPolicyTest {
     @Test
+    fun failedSearchSchedulesTheRemainingAttemptsOnlyAfterLosingAnActiveRoute() {
+        val recovery = QjRouteRecovery()
+        assertEquals(null, recovery.searchFailed())
+        assertEquals(1000L, recovery.lost())
+        assertEquals(null, recovery.searchFailed()) // 尚在等待定时器
+        for (next in listOf(2000L, 4000L, 8000L, 8000L, null)) {
+            recovery.searchStarted()
+            assertEquals(next, recovery.searchFailed())
+        }
+        assertEquals(null, recovery.searchFailed())
+    }
+
+    @Test
+    fun manualStopCancelsRecoveryAndOnlyContinuousVideoResetsTheLimit() {
+        val recovery = QjRouteRecovery()
+        recovery.lost()
+        recovery.searchStarted()
+        recovery.reset()
+        assertEquals(null, recovery.searchFailed())
+        assertEquals(1000L, recovery.lost())
+        recovery.searchStarted()
+        recovery.connected()
+        assertEquals(null, recovery.searchFailed())
+        recovery.sentFrames(100)
+        recovery.sentFrames(16_000)
+        assertEquals(2000L, recovery.lost())
+        recovery.connected()
+        for (i in 0..15) recovery.sentFrames(20_000L + i * 1000L)
+        assertEquals(1000L, recovery.lost())
+    }
+
+    @Test
     fun qianjiangRouteLossDuringCarLifeSchedulesRecovery() {
         assertTrue(AutomaticReconnectPolicy.shouldSchedule(true, true, true, true, false, true, 0))
     }

@@ -20,6 +20,7 @@ public final class P2pController {
         void peers(List<WifiP2pDevice> peers);
         void route(Route route);
         void connectionStatus(String message, boolean connecting);
+        default void connectionFailed() {}
     }
     private final Context context;
     private final Listener listener;
@@ -61,7 +62,7 @@ public final class P2pController {
         if(Build.VERSION.SDK_INT>=33)context.registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);
         else context.registerReceiver(receiver,f);
     }
-    private boolean ready() {
+    boolean ready() {
         if(closed||manager==null||channel==null){listener.log("此设备的 P2P 服务不可用");return false;}
         String permission=Build.VERSION.SDK_INT>=33?Manifest.permission.NEARBY_WIFI_DEVICES:Manifest.permission.ACCESS_FINE_LOCATION;
         if(context.checkSelfPermission(permission)!=PackageManager.PERMISSION_GRANTED){listener.log("请先授予附近 Wi-Fi / 定位权限");return false;}
@@ -162,12 +163,14 @@ public final class P2pController {
     }
 
     private void fail(String message) {
+        boolean failedSearch = connecting;
         generation++;
         target=null;
         connecting=false;
         awaitingGroup=false;
         invalidate();
         updateStatus(message);
+        if(failedSearch)listener.connectionFailed();
     }
 
     private boolean current(int gen){return !closed&&generation==gen;}
@@ -228,6 +231,12 @@ public final class P2pController {
         };
     }
     private void invalidate(){verification++;route=null;listener.route(null);}
+    void cancelSearch() {
+        if(!connecting)return;
+        connecting=false;
+        fail("已取消 P2P 重连");
+        if(ready())manager.cancelConnect(channel,null);
+    }
     public void disconnect() {
         fail("已断开 P2P");
         if(ready()){

@@ -323,7 +323,31 @@ class ProjectionService : Service() {
     private var foreground = false
     private var autoOutput = false
     private var ninebotRecoveryAttempts = 0
-    private var qianjiangRecoveryAttempts = 0
+    private val qjRecovery = QjRouteRecovery()
+    private val retryQjRoute = Runnable {
+        if (source != null && autoOutput && !manualInstrumentDisconnect && route == null &&
+            state.value.model == InstrumentModel.QJ_SAISAI450_5 && !state.value.connecting) {
+            prepareInstrument(canReconnectVehicleWifi, retry = true)
+        }
+    }
+
+    private fun cancelQjRecovery() {
+        main.removeCallbacks(retryQjRoute)
+        if (qjRecovery.searching) p2p.cancelSearch()
+        qjRecovery.reset()
+    }
+
+    private fun scheduleQjRetry(delayMs: Long?) {
+        if (delayMs == null) {
+            val message = "赛450 自动重连已达上限，请手动连接仪表"
+            mutableState.update { it.copy(output = message) }
+            record(LogLevel.WARN, message)
+            return
+        }
+        main.removeCallbacks(retryQjRoute)
+        record(LogLevel.WARN, "赛450 P2P 自动重连，${delayMs}ms 后尝试（第${qjRecovery.attempts}/${AutomaticReconnectPolicy.MAX_ATTEMPTS}次）")
+        main.postDelayed(retryQjRoute, delayMs)
+    }
     private var manualInstrumentDisconnect = false
     private var needsVehicleNavigation = false
     private var vehicleNavigationReady = false
@@ -446,7 +470,8 @@ class ProjectionService : Service() {
                 ) }
                 if (next != null) {
                     manualInstrumentDisconnect = false
-                    qianjiangRecoveryAttempts = 0
+                    main.removeCallbacks(retryQjRoute)
+                    qjRecovery.connected()
                     val key = state.value.model.name
                     settings.edit().putString("target_name_" + key, next.target().name())
                         .putString("target_mac_" + key, next.target().mac()).apply()
@@ -463,22 +488,19 @@ class ProjectionService : Service() {
                         routeWasLost = true,
                         userOperation = manualInstrumentDisconnect,
                         canReconnect = canReconnectVehicleWifi,
-                        attempt = qianjiangRecoveryAttempts,
+                        attempt = qjRecovery.attempts,
                     )) {
-                    val attempt = qianjiangRecoveryAttempts++
-                    val delayMs = AutomaticReconnectPolicy.delayMs(attempt)
-                    record(LogLevel.WARN, "赛450 P2P 路由丢失，${delayMs}ms 后尝试自动重连（第${attempt + 1}/${AutomaticReconnectPolicy.MAX_ATTEMPTS}次）")
-                    main.postDelayed({
-                        if (source != null && autoOutput && !manualInstrumentDisconnect && route == null &&
-                            state.value.model == InstrumentModel.QJ_SAISAI450_5) {
-                            prepareInstrument(canReconnectVehicleWifi)
-                        }
-                    }, delayMs)
+                    scheduleQjRetry(qjRecovery.lost())
                 } else if (routeWasLost && state.value.model == InstrumentModel.QJ_SAISAI450_5) {
                     record(LogLevel.INFO, "赛450 P2P 路由已丢失，未自动重连（CarLife=" + (source != null) +
                         "，自动输出=" + autoOutput + "，用户断开=" + manualInstrumentDisconnect +
-                        "，可重连=" + canReconnectVehicleWifi + "，已尝试=" + qianjiangRecoveryAttempts + "）")
+                        "，可重连=" + canReconnectVehicleWifi + "，已尝试=" + qjRecovery.attempts + "）")
                 }
+            }
+            override fun connectionFailed() {
+                if (!qjRecovery.searching || state.value.model != InstrumentModel.QJ_SAISAI450_5 || !autoOutput || source == null ||
+                    manualInstrumentDisconnect || route != null) return
+                scheduleQjRetry(qjRecovery.searchFailed())
             }
             override fun connectionStatus(message: String, connecting: Boolean) {
                 if (apRoute || state.value.model.usesEasyConnBle || !state.value.model.isInstrument) return
@@ -606,6 +628,7 @@ class ProjectionService : Service() {
         if (!current.model.matchesP2p(device.deviceName, current.showAllP2pDevices)) return
         runCatching { Target(device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) }
             .onSuccess {
+                if (current.model == InstrumentModel.QJ_SAISAI450_5 && !current.connecting) cancelQjRecovery()
                 if (needsVehicleNavigation && vehicleNavigationReady) pendingVehicleTarget = it
                 p2p.connect(it, false)
             }
@@ -613,6 +636,7 @@ class ProjectionService : Service() {
     }
 
     internal fun disconnect() {
+        cancelQjRecovery()
         manualInstrumentDisconnect = true
         val bleLink = easyConnBleLink
         if (bleLink != null) {
@@ -766,7 +790,7 @@ class ProjectionService : Service() {
         keepRunning()
         autoOutput = withInstrument && state.value.model.isInstrument
         ninebotRecoveryAttempts = 0
-        qianjiangRecoveryAttempts = 0
+        cancelQjRecovery()
         manualInstrumentDisconnect = false
         needsVehicleNavigation = autoOutput && state.value.model.supportsVehicleBle && vehicleBle.state.value.saved != null
         vehicleNavigationReady = false
@@ -840,7 +864,7 @@ class ProjectionService : Service() {
         }
     }
 
-    private fun prepareInstrument(canReconnect: Boolean) {
+    private fun prepareInstrument(canReconnect: Boolean, retry: Boolean = false) {
         if (state.value.model.usesEasyConnBle) {
             if (route != null) {
                 startOutput(false)
@@ -886,7 +910,11 @@ class ProjectionService : Service() {
         }
         mutableState.update { it.copy(output = message) }
         record("CarLife 自动输出 · " + message)
-        if (route == null && target != null && canReconnect && !state.value.connecting) p2p.connect(target, true)
+        if (route == null && target != null && canReconnect && !state.value.connecting) {
+            if (retry && !p2p.ready()) return
+            if (retry) qjRecovery.searchStarted()
+            p2p.connect(target, true)
+        }
     }
 
     internal fun stopCarLife() {
@@ -895,6 +923,7 @@ class ProjectionService : Service() {
 
     private fun finishSource(session: CarLifeSession, message: String) {
         if (source !== session) return
+        cancelQjRecovery()
         source = null
         stopBrowser()
         autoOutput = false
@@ -958,9 +987,14 @@ class ProjectionService : Service() {
                 }
             },
             onPerf = { perf ->
-                // 面板关闭时直接返回：每秒一次的空调用，不投递到主线程。
-                if (perfPanelEnabled) main.post {
-                    if (output === session) perfMonitor.reportOutput(perf, SystemClock.elapsedRealtime())
+                val sent = !testPattern && model == InstrumentModel.QJ_SAISAI450_5 && perf.instrumentFps > 0
+                if (perfPanelEnabled || sent) {
+                    val now = SystemClock.elapsedRealtime()
+                    main.post {
+                        if (output !== session) return@post
+                        if (sent) qjRecovery.sentFrames(now)
+                        if (perfPanelEnabled) perfMonitor.reportOutput(perf, now)
+                    }
                 }
             },
             onLog = { message ->
@@ -1020,6 +1054,7 @@ class ProjectionService : Service() {
     }
 
     internal fun pauseOutput() {
+        cancelQjRecovery()
         autoOutput = false
         endVehicleNavigation()
         stopOutput()
