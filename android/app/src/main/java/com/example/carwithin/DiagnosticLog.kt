@@ -28,6 +28,11 @@ internal enum class LogLevel(val label: String, val mark: String) {
             message.startsWith(ERROR.mark) -> ERROR
             message.startsWith(WARN.mark) -> WARN
             message.startsWith(OK.mark) -> OK
+            message.contains("本次投屏改用兼容方式") -> WARN
+            message.contains("失败自动改用兼容") -> WARN
+            message.startsWith("YUV→位图") && message.contains("取图失败 0 帧") -> INFO
+            message.startsWith("YUV→位图") && message.contains("取图失败") -> WARN
+            message.startsWith("运行状态（每 10 秒）") -> INFO
             listOf("失败", "异常", "超时", "错误", "拒绝连接", "被占用").any { message.contains(it) } -> ERROR
             message.contains("拒绝") || message.contains("未响应") -> WARN
             message.startsWith("已") || message.startsWith("成功") -> OK
