@@ -1,0 +1,129 @@
+package com.example.carwithin
+
+import java.nio.ByteBuffer
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class CarLifeAudioTest {
+    @Test fun pauseCancelsPlayingAndQueuedPrompts() {
+        val audio = CarLifeAudio(null, navigation = true, qj450 = true)
+        try {
+            val workers = List(2) {
+                audio.configure(16000, 1, 16)
+                audio.accept(ByteArray(64000), false)
+                val worker = field(field(audio, "track"), "worker") as Thread
+                audio.endPrompt()
+                worker
+            }
+            Thread.sleep(100)
+            audio.pause()
+            workers.forEach { it.join(1000) }
+            org.junit.Assert.assertTrue(workers.none { it.isAlive })
+        } finally { audio.close() }
+    }
+
+    private fun field(value: Any, key: String): Any =
+        checkNotNull(value.javaClass.getDeclaredField(key).apply { isAccessible = true }.get(value))
+
+    @Test fun backToBackShortPromptsFinishInOrder() {
+        val audio = CarLifeAudio(null, navigation = true, qj450 = true)
+        try {
+            val players = List(2) {
+                audio.configure(16000, 1, 16)
+                audio.accept(ByteArray(2560), false)
+                val player = field(audio, "track")
+                audio.endPrompt()
+                player
+            }
+            val workers = players.map { field(it, "worker") as Thread }
+            val second = field(players.last(), "track") as android.media.AudioTrack
+            val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+            while (workers.first().isAlive && android.os.SystemClock.elapsedRealtime() < deadline) {
+                val playing = second.playState == android.media.AudioTrack.PLAYSTATE_PLAYING
+                org.junit.Assert.assertFalse("prompts overlapped", playing && workers.first().isAlive)
+                workers.first().join(5)
+            }
+            workers.forEach { it.join(3000) }
+            org.junit.Assert.assertTrue(workers.none { it.isAlive })
+            // A marker listener may be dispatched after AudioTrack.release() has removed it.
+            players.forEach {
+                val frames = field(it, "playedFrames") as Long
+                org.junit.Assert.assertTrue("only $frames of 1280 frames played", frames >= 1280L)
+            }
+        } finally { audio.close() }
+    }
+
+    @Test fun singlePacketNavigationStartsAndEndMarkerReleasesWorker() {
+        val audio = CarLifeAudio(null, navigation = true, qj450 = true)
+        try {
+            audio.configure(16000, 1, 16)
+            audio.accept(ByteArray(2560), false)
+            val player = field(audio, "track")
+            val track = field(player, "track") as android.media.AudioTrack
+            val worker = field(player, "worker") as Thread
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                val until = android.os.SystemClock.elapsedRealtime() + 1500
+                while (track.playbackHeadPosition == 0 && android.os.SystemClock.elapsedRealtime() < until)
+                    Thread.sleep(10)
+                org.junit.Assert.assertTrue("short prompt did not advance", track.playbackHeadPosition > 0)
+            }
+            audio.endPrompt()
+            worker.join(1500)
+            org.junit.Assert.assertFalse(worker.isAlive)
+            org.junit.Assert.assertTrue((field(player, "playedFrames") as Long) >= 1280L)
+        } finally { audio.close() }
+    }
+
+    @Test fun deadPlayerRebuiltAndValidRepeatedFormatReused() {
+        val audio = CarLifeAudio(null, navigation = false, qj450 = true)
+        val frame = ByteArray(4096)
+        try {
+            audio.configure(44100, 2, 16)
+            repeat(10) { audio.accept(frame, false) }
+            val first = field(audio, "track")
+            audio.configure(44100, 2, 16)
+            org.junit.Assert.assertSame(first, field(audio, "track"))
+            val worker = field(first, "worker") as Thread
+            worker.interrupt()
+            worker.join(1500)
+            org.junit.Assert.assertFalse(worker.isAlive)
+            audio.accept(frame, false)
+            val second = field(audio, "track")
+            org.junit.Assert.assertNotSame(first, second)
+            audio.pause()
+            audio.accept(frame, false)
+            org.junit.Assert.assertNotSame(second, field(audio, "track"))
+        } finally { audio.close() }
+    }
+
+    @Test
+    fun invalidFormatDiscardsPcmUntilValidFormatRecovers() {
+        val browser = BrowserAudioFeed()
+        val packets = browser.join()
+        val audio = CarLifeAudio(browser, navigation = false)
+
+        try {
+            val pcm = byteArrayOf(1, 2, 3, 4)
+            audio.configure(44100, 2, 16)
+            audio.accept(pcm, aac = false)
+            assertEquals(44100, ByteBuffer.wrap(checkNotNull(packets.poll())).int)
+
+            audio.configure(44100, 2, 8)
+            audio.accept(pcm, aac = false)
+            assertNull("Invalid configuration must discard PCM", packets.poll())
+
+            audio.configure(16000, 1, 16)
+            audio.accept(pcm, aac = false)
+            val packet = ByteBuffer.wrap(checkNotNull(packets.poll()))
+            assertEquals(16000, packet.int)
+            assertEquals(1, packet.int)
+            assertEquals(pcm.size, packet.int)
+            assertArrayEquals(pcm, ByteArray(packet.remaining()).also { packet.get(it) })
+        } finally {
+            audio.close()
+            browser.leave(packets)
+        }
+    }
+}

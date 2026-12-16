@@ -36,10 +36,12 @@ internal class CarLifeAudio(
     private val navigation: Boolean,
     private val excludeFromCapture: Boolean = false,
     private val physicalOutput: (() -> AudioDeviceInfo?)? = null,
+    private val qj450: Boolean = false,
 ) {
     private var rate = 0
     private var channels = 0
     private var track: PhoneAudioOutput? = null
+    private val draining = ArrayDeque<PhoneAudioOutput>()
     private var codec: MediaCodec? = null
     private var closed = false
     private var reportedFailure = false
@@ -47,16 +49,18 @@ internal class CarLifeAudio(
     @Synchronized
     fun configure(sampleRate: Int, channelConfig: Int, sampleFormat: Int) {
         if (closed) return
-        reset()
         val count = when (channelConfig) {
             1, AudioFormat.CHANNEL_OUT_MONO -> 1
             2, AudioFormat.CHANNEL_OUT_STEREO -> 2
             else -> 0
         }
         if (sampleRate !in rates || count == 0 || sampleFormat !in listOf(16, AudioFormat.ENCODING_PCM_16BIT)) {
+            reset()
             Log.w("CarWithinAudio", "不支持的音频参数: ${sampleRate}/${channelConfig}/${sampleFormat}")
             return
         }
+        if (qj450 && rate == sampleRate && channels == count && track?.isClosed == false) return
+        if (rate != 0 || track != null || codec != null) reset()
         channels = count
         rate = sampleRate
         reportedFailure = false
@@ -136,8 +140,15 @@ internal class CarLifeAudio(
             browser.send(rate, channels, pcm)
             return
         }
-        val player = track ?: PhoneAudioOutput(createTrack()).also { track = it }
+        val player = track?.takeUnless { qj450 && it.isClosed } ?: createOutput().also { track = it }
         player.send(pcm)
+    }
+
+    private fun createOutput(): PhoneAudioOutput {
+        draining.removeAll { it.isClosed }
+        // Bound queued prompts if the phone sends directions faster than they can play.
+        if (draining.size >= 4) draining.removeFirst().close()
+        return PhoneAudioOutput(createTrack(), qj450, draining.lastOrNull())
     }
 
     private fun createTrack(): AudioTrack {
@@ -154,17 +165,34 @@ internal class CarLifeAudio(
             .setAudioAttributes(attributes.build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(rate).setChannelMask(mask).build())
-            .setBufferSizeInBytes(maxOf(min, rate * channels * 2 / 10))
+            .setBufferSizeInBytes(if (qj450 && Build.VERSION.SDK_INT >= 31) maxOf(min * 3, rate * channels)
+                else maxOf(min, rate * channels * 2 / 10))
             .setTransferMode(AudioTrack.MODE_STREAM).build()
-        physicalOutput?.invoke()?.let { device ->
-            val accepted = output.setPreferredDevice(device)
+        if (qj450 && Build.VERSION.SDK_INT >= 31) runCatching { output.setStartThresholdInFrames(1) }
+        runCatching { physicalOutput?.invoke() }.getOrNull()?.let { device ->
+            val accepted = runCatching { output.setPreferredDevice(device) }.getOrDefault(false)
             Log.i("CarWithinAudio", "本机音频输出偏好类型 ${device.type}，系统接受：$accepted")
         }
         return output
     }
 
     @Synchronized
+    fun endPrompt() {
+        if (!qj450 || !navigation) return reset()
+        track?.let {
+            draining.addLast(it)
+            it.finish()
+        }
+        track = null
+        codec?.release()
+        codec = null
+        rate = 0
+    }
+
+    @Synchronized
     fun pause() {
+        draining.forEach { it.close() }
+        draining.clear()
         track?.close()
         track = null
     }
@@ -190,10 +218,22 @@ internal class CarLifeAudio(
 
 
 /** AudioTrack backpressure stays off the CarLife socket thread. */
-private class PhoneAudioOutput(private val track: AudioTrack) : AutoCloseable {
-    private val queue = ArrayBlockingQueue<ByteArray>(12)
+private class PhoneAudioOutput(
+    private val track: AudioTrack,
+    private val qj450: Boolean,
+    previous: PhoneAudioOutput?,
+) : AutoCloseable {
+    private val queue = ArrayBlockingQueue<ByteArray>(if (qj450) 32 else 12)
     @Volatile private var closed = false
-    private val worker = Thread(::play, "CarWithin phone audio").apply { start() }
+    @Volatile private var finishing = false
+    private var playedFrames = 0L
+    val isClosed get() = closed
+    private val worker: Thread = Thread({ play(previous) }, "CarWithin phone audio").apply { start() }
+
+    fun finish() {
+        finishing = true
+        queue.offer(ByteArray(0))
+    }
 
     fun send(pcm: ByteArray) {
         if (closed) return
@@ -203,17 +243,32 @@ private class PhoneAudioOutput(private val track: AudioTrack) : AutoCloseable {
         }
     }
 
-    private fun play() {
+    private fun play(previous: PhoneAudioOutput?) {
         try {
+            if (qj450) runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+            previous?.worker?.join()
+            if (closed) return
             track.play()
             var lastRoute = -1
+            var framesWritten = 0L
             while (!closed) {
-                val frame = queue.take()
-                val written = track.write(frame, 0, frame.size, AudioTrack.WRITE_BLOCKING)
-                if (written < 0 && !closed) {
-                    Log.w("CarWithinAudio", "手机 AudioTrack 写入失败: $written")
-                    break
+                if (finishing && queue.isEmpty()) {
+                    awaitPlayback(framesWritten)
+                    return
                 }
+                val frame = queue.take()
+                if (frame.isEmpty()) continue
+                var written = 0
+                while (!closed && written < frame.size) {
+                    val count = track.write(frame, written, frame.size - written, AudioTrack.WRITE_BLOCKING)
+                    if (count <= 0) {
+                        if (!closed) Log.w("CarWithinAudio", "手机 AudioTrack 写入失败: $count")
+                        return
+                    }
+                    written += count
+                    if (!qj450) break
+                }
+                if (qj450) framesWritten += written / (track.channelCount * 2)
                 val route = track.routedDevice?.type ?: -1
                 if (route != lastRoute) {
                     lastRoute = route
@@ -230,7 +285,27 @@ private class PhoneAudioOutput(private val track: AudioTrack) : AutoCloseable {
         }
     }
 
+    // Wait only on the audio worker. Bound the wait if a disconnected device stops advancing.
+    private fun awaitPlayback(framesWritten: Long) {
+        if (framesWritten == 0L || closed) return
+        if (Build.VERSION.SDK_INT < 31 && framesWritten < track.bufferSizeInFrames) {
+            val padding = ByteArray((track.bufferSizeInFrames - framesWritten.toInt()) * track.channelCount * 2)
+            track.write(padding, 0, padding.size, AudioTrack.WRITE_NON_BLOCKING)
+        }
+        val timeout = android.os.SystemClock.elapsedRealtime() + 1000L + 1000L * track.bufferSizeInFrames / track.sampleRate
+        while (!closed) {
+            playedFrames = track.playbackHeadPosition.toLong() and 0xffffffffL
+            if (playedFrames >= framesWritten) return
+            if (android.os.SystemClock.elapsedRealtime() >= timeout) {
+                Log.w("CarWithinAudio", "导航语音播放超时，已播放 $playedFrames / $framesWritten 帧")
+                return
+            }
+            Thread.sleep(10)
+        }
+    }
+
     override fun close() {
+        if (closed) return
         closed = true
         // Pausing unblocks a pending blocking write before the worker releases the track.
         runCatching { track.pause() }

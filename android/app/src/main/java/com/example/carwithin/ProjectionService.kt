@@ -1451,8 +1451,11 @@ class ProjectionService : Service() {
         // on USAGE_MEDIA for the CarLife session, so our replay must opt out and pick a real output.
         private val physicalOutput: (() -> android.media.AudioDeviceInfo?)? =
             if (host == LocalCarLifeHost.XIAOMI || host == LocalCarLifeHost.VIVO_JOVI) ::carWithPhysicalOutput else null
-        private val mediaAudio = CarLifeAudio(browserAudio, navigation = false, excludeFromCapture = physicalOutput != null, physicalOutput = physicalOutput)
-        private val navigationAudio = CarLifeAudio(null, navigation = true, excludeFromCapture = physicalOutput != null, physicalOutput = physicalOutput)
+        private val qj450 = state.value.model == InstrumentModel.QJ_SAISAI450_5
+        private val mediaAudio = CarLifeAudio(browserAudio, navigation = false, excludeFromCapture = physicalOutput != null,
+            physicalOutput = physicalOutput, qj450 = qj450)
+        private val navigationAudio = CarLifeAudio(null, navigation = true, excludeFromCapture = physicalOutput != null,
+            physicalOutput = physicalOutput, qj450 = qj450)
 
         override fun onAudioFormat(navigation: Boolean, rate: Int, channels: Int, format: Int) {
             (if (navigation) navigationAudio else mediaAudio).configure(rate, channels, format)
@@ -1464,7 +1467,11 @@ class ProjectionService : Service() {
 
         override fun onAudioStopped(navigation: Boolean, pause: Boolean) {
             val audio = if (navigation) navigationAudio else mediaAudio
-            if (pause) audio.pause() else audio.reset()
+            when {
+                pause -> audio.pause()
+                navigation -> audio.endPrompt()
+                else -> audio.reset()
+            }
         }
         val link = CarLifeLink(this, requestedWidth, requestedHeight, fps).apply {
             // Xiaomi CarWith announces 4.1 and keeps the media channels closed until the version
