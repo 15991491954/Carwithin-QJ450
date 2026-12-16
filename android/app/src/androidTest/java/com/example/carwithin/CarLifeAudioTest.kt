@@ -7,6 +7,28 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CarLifeAudioTest {
+    @Test fun repeatedFormatBeforeNextPacketPreservesFinishingPrompt() {
+        val audio = CarLifeAudio(null, navigation = true, qj450 = true)
+        try {
+            audio.configure(16000, 1, 16)
+            audio.accept(ByteArray(64000), false)
+            val first = field(audio, "track")
+            val worker = field(first, "worker") as Thread
+            audio.endPrompt()
+            audio.configure(16000, 1, 16)
+            audio.configure(16000, 1, 16)
+            org.junit.Assert.assertTrue("previous prompt was cancelled by a repeated format", worker.isAlive)
+            org.junit.Assert.assertEquals(false, field(first, "closed"))
+            audio.accept(ByteArray(2560), false)
+            val second = field(audio, "track")
+            audio.endPrompt()
+            worker.join(5000)
+            (field(second, "worker") as Thread).join(3000)
+            org.junit.Assert.assertTrue((field(first, "playedFrames") as Long) >= 32000L)
+            org.junit.Assert.assertTrue((field(second, "playedFrames") as Long) >= 1280L)
+        } finally { audio.close() }
+    }
+
     @Test fun routeRefreshReachesActiveAndFinishingPlayers() {
         val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
         val manager = context.getSystemService(android.media.AudioManager::class.java)

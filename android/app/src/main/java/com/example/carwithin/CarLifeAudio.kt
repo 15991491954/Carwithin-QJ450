@@ -69,7 +69,7 @@ internal class CarLifeAudio(
             Log.w("CarWithinAudio", "不支持的音频参数: ${sampleRate}/${channelConfig}/${sampleFormat}")
             return
         }
-        if (qj450 && rate == sampleRate && channels == count && track?.isClosed == false) return
+        if (qj450 && rate == sampleRate && channels == count && track?.isClosed != true) return
         if (rate != 0 || track != null || codec != null) reset()
         channels = count
         rate = sampleRate
