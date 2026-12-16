@@ -1,5 +1,6 @@
 package com.example.carwithin
 
+import com.example.carwithin.vendor.media.H264Decoder
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -310,7 +311,13 @@ internal class InstrumentOutput(
     onPerf: (OutputPerf) -> Unit = {},
     gpuTranscode: Boolean = false,
 ) {
+    @Volatile var bitmapTarget: H264Decoder.BitmapTarget? = null
+        private set
+
     private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea, gpuTranscode), object : MirrorSession.Listener {
+        override fun negotiatedSize(width: Int, height: Int) {
+            bitmapTarget = H264Decoder.BitmapTarget(width, height)
+        }
         override fun log(message: String) {
             // Keep per-window performance lines needed for post-run diagnosis.
             if (!message.startsWith("RTCP #") && !message.startsWith("KCP待确认")) onLog(message)

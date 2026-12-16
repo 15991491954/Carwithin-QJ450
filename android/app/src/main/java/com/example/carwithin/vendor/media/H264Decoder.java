@@ -21,7 +21,15 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class H264Decoder {
 
+    public record BitmapTarget(int width, int height) {
+        boolean canHalve(int left, int top, int w, int h) {
+            return width > 0 && height > 0 && w / 2 >= width && h / 2 >= height
+                    && ((left | top | w | h) & 1) == 0;
+        }
+    }
+
     public interface Listener {
+        default BitmapTarget bitmapTarget() { return null; }
         void onDecoderReady(int width, int height);
 
         void onFrameRendered(long totalFrames, int luminance);
@@ -384,7 +392,11 @@ public final class H264Decoder {
             android.graphics.Rect crop = image.getCropRect();
             int w = crop.width();
             int h = crop.height();
-            ensureBitmap(w, h);
+            BitmapTarget target = bitmapRows == null ? null : listener.bitmapTarget();
+            boolean halve = target != null && target.canHalve(crop.left, crop.top, w, h);
+            int outWidth = halve ? w / 2 : w;
+            int outHeight = halve ? h / 2 : h;
+            ensureBitmap(outWidth, outHeight);
             Image.Plane[] planes = image.getPlanes();
             Image.Plane yp = planes[0];
             Image.Plane up = planes[1];
@@ -401,8 +413,8 @@ public final class H264Decoder {
 
             if (bitmapRows != null) {
                 lastLuma = bitmapRows.convert(yb, yRowStride, yPixStride, ub, uRowStride, uPixStride,
-                        vb, vRowStride, vPixStride, crop.left, crop.top, w, h, argb);
-                bitmap.setPixels(argb, 0, w, 0, 0, w, h);
+                        vb, vRowStride, vPixStride, crop.left, crop.top, w, h, argb, halve);
+                bitmap.setPixels(argb, 0, outWidth, 0, 0, outWidth, outHeight);
                 listener.onBitmap(bitmap, ptsUs);
                 return true;
             }

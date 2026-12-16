@@ -315,7 +315,7 @@ class ProjectionService : Service() {
      * detach 返回后解码器已不再写入旧 Surface，编码线程才释放它。
      */
     private val gpuBridge = GpuDecodeBridge<Surface> { source?.rebindInstrument() }.also { preview.gpuBridge = it }
-    private var output: InstrumentOutput? = null
+    @Volatile private var output: InstrumentOutput? = null
     private var browser: LanPreviewServer? = null
     @Volatile private var browserAvc: BrowserAvcFeed? = null
     private var browserUsesJpeg = false
@@ -1610,6 +1610,7 @@ class ProjectionService : Service() {
             }
         }
 
+        override fun bitmapTarget() = output?.bitmapTarget
         override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
         // 解码器 pts 就是 CarLife 帧到达时刻（elapsedRealtime µs），传给预览用于测延迟。
         override fun onBitmap(bitmap: Bitmap, ptsUs: Long) = preview.update(bitmap, ptsUs * 1000)

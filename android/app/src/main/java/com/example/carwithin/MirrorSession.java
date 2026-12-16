@@ -17,6 +17,7 @@ public final class MirrorSession {
         void stats(String message);
         void finished();
         default void finished(String reason) { finished(); }
+        default void negotiatedSize(int width, int height) {}
 
         /** 步骤与结果分开写，界面显示成「步骤：结果」。 */
         default void step(String step, String result) { log("▸ " + step + "：" + result); }
@@ -192,6 +193,7 @@ public final class MirrorSession {
             } else if(pxc!=null) {
                 pxc.start();
                 width=pxc.mediaWidth();height=pxc.mediaHeight();
+                if (qianjiang) listener.negotiatedSize(width, height);
                 // 钱江：码率与官方一致，取仪表 0x10 下发的值（0 时已在连接层回落 3 Mbps）。
                 if(qianjiang && pxc.mediaBitrate()>0) bitrate=pxc.mediaBitrate();
                 listener.stats((profile.easyConn()?"EasyConn":"极核")+" 仪表已协商 "+width+"×"+height+"，"+bitrate/1000+"kbps，等待画面");
