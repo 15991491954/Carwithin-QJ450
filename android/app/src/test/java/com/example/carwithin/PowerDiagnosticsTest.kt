@@ -6,6 +6,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PowerDiagnosticsTest {
+    @Test fun lateWakeDoesNotAssertAProcessFreeze() {
+        val message = PowerDiagnostics.describeStall(3500, 3500, 500)!!
+        assertTrue(message, message.contains("线程晚醒"))
+        org.junit.Assert.assertFalse(message, message.contains("被冻结"))
+    }
+
+    @Test fun runtimeWindowsHandleMissingAndResetCountersAndDeduplicateState() {
+        val tracker = RuntimeDiagnostics()
+        val first = RuntimeDiagnostics.Sample(1000, 100, 2, 5, 1024, "亮屏前台")
+        assertTrue(tracker.sample(first)!!.contains("亮屏前台"))
+        assertNull(tracker.sample(first.copy(at = 2000)))
+        assertTrue(tracker.sample(first.copy(at = 3000, state = "锁屏后台"))!!.contains("锁屏后台"))
+        val window = tracker.window(first.copy(at = 11000, cpu = 250, gcCount = 5, gcMs = 9))
+        assertTrue(window, window.contains("CPU增量=150ms"))
+        assertTrue(window, window.contains("GC增量=3次/4ms"))
+        val missing = tracker.window(first.copy(at = 21000, gcCount = null, gcMs = 1))
+        assertTrue(missing, missing.contains("GC增量=不可用"))
+    }
     @Test
     fun normalTickReportsNothing() {
         assertNull(PowerDiagnostics.describeTick(realtimeDelta = 5_020, uptimeDelta = 5_020, expectedMs = 5_000))

@@ -171,6 +171,7 @@ class MainActivity : ComponentActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
+            projection?.setUiVisible(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
             if (resumed) projection?.resumeAntBattery()
             runCarLifeShortcut()
         }
@@ -309,6 +310,16 @@ class MainActivity : ComponentActivity() {
             runCatching { packageManager.getPackageInfo(name, 0) }.isSuccess
         }
         runCarLifeShortcut()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        projection?.setUiVisible(true)
+    }
+
+    override fun onStop() {
+        projection?.setUiVisible(false)
+        super.onStop()
     }
 
     private fun refreshBackgroundActivityStatus() {

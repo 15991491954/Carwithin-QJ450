@@ -387,13 +387,16 @@ class ProjectionService : Service() {
 
     private val screenStateReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (source == null && output == null) return
             val event = when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> "已熄灭"
                 Intent.ACTION_SCREEN_ON -> "已点亮"
                 Intent.ACTION_USER_PRESENT -> "已解锁"
                 else -> return
             }
-            record(LogLevel.WARN, "屏幕状态：$event · ${sessionDiagnostics()}")
+            runtimeDiagnostics.sample(PowerDiagnostics.runtimeSample(this@ProjectionService))?.let {
+                record(LogLevel.INFO, "屏幕$event · $it")
+            }
         }
     }
 
@@ -1183,6 +1186,16 @@ class ProjectionService : Service() {
     private var tickRealtime = 0L
     private var tickUptime = 0L
     private var tickCount = 0L
+    private var runtimeDiagnostics = RuntimeDiagnostics()
+    private var uiVisible: Boolean? = null
+    internal fun setUiVisible(visible: Boolean) {
+        if (uiVisible == visible) return
+        uiVisible = visible
+        if (source != null || output != null) record(LogLevel.INFO,
+            "应用界面${if (visible) "进入前台" else "进入后台"}，elapsed=${SystemClock.elapsedRealtime()}ms")
+    }
+    @Volatile private var runtimeWindow = "运行时数据待采样"
+    @Volatile private var runtimeSampleAt = 0L
     private val diagnosticsTick = object : Runnable {
         override fun run() {
             if (source == null && output == null) {
@@ -1197,8 +1210,13 @@ class ProjectionService : Service() {
             }
             tickRealtime = real
             tickUptime = up
+            val runtime = PowerDiagnostics.runtimeSample(this@ProjectionService)
+            runtimeDiagnostics.sample(runtime)?.let { record(LogLevel.INFO, it) }
             if (++tickCount % 2 == 0L) {
+                runtimeWindow = runtimeDiagnostics.window(runtime)
+                runtimeSampleAt = real
                 record("运行状态（每 10 秒）：${sessionDiagnostics()}，${PowerDiagnostics.processSnapshot(this@ProjectionService)}" +
+                    "；$runtimeWindow" +
                     "，主线程最大延迟 ${mainLag.drain()}" + (source?.let { "；" + it.drainTimings() } ?: ""))
             }
             main.postDelayed(this, DIAG_TICK_MS)
@@ -1223,8 +1241,7 @@ class ProjectionService : Service() {
     @Volatile private var watchdog: Thread? = null
 
     /**
-     * A separate thread that wakes every 500 ms. If it oversleeps by ≥ 1 s the whole process was not
-     * scheduled (vendor freezer) or the CPU slept; the 5 s main-thread tick cannot see ~3 s stalls.
+     * This thread measures its own wake delay independently of the main-thread tick.
      */
     private fun startWatchdog() {
         if (watchdog != null) return
@@ -1237,11 +1254,11 @@ class ProjectionService : Service() {
                 val nowUp = SystemClock.uptimeMillis()
                 PowerDiagnostics.describeStall(nowReal - real, nowUp - up, WATCHDOG_MS)?.let { stall ->
                     val mainAge = nowReal - mainBeatAt
-                    record(LogLevel.WARN, "看门狗：$stall；主线程上次心跳 $mainAge ms 前 · ${PowerDiagnostics.snapshot(this)}")
+                    record(LogLevel.WARN, "看门狗：$stall；主线程上次心跳 $mainAge ms 前 · ${PowerDiagnostics.snapshot(this)}；最近运行时窗口距今${nowReal-runtimeSampleAt}ms，$runtimeWindow")
                 }
                 val mainAge = nowReal - mainBeatAt
                 if (mainBeatAt > 0 && mainAge >= 2000 && mainAge < 2000 + WATCHDOG_MS) {
-                    record(LogLevel.WARN, "看门狗：主线程已 $mainAge ms 无响应（后台线程正常，进程未被冻结）")
+                    record(LogLevel.WARN, "看门狗：主线程已 $mainAge ms 未更新心跳，本次看门狗线程已运行")
                 }
                 real = nowReal
                 up = nowUp
@@ -1260,6 +1277,10 @@ class ProjectionService : Service() {
     private fun startDiagnosticsTick() {
         if (diagnosticsTicking) return
         diagnosticsTicking = true
+        runtimeDiagnostics = RuntimeDiagnostics()
+        runtimeWindow = "运行时数据待采样"
+        runtimeSampleAt = SystemClock.elapsedRealtime()
+        runtimeDiagnostics.sample(PowerDiagnostics.runtimeSample(this))?.let { record(LogLevel.INFO, it) }
         mainBeatDue = 0L
         mainBeatAt = SystemClock.elapsedRealtime()
         main.post(mainBeat)

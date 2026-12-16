@@ -14,7 +14,7 @@ internal object PowerDiagnostics {
     /**
      * Describes an abnormal periodic tick, or returns null for a normal one.
      * Deep sleep ≥ 500 ms means the CPU was suspended; a tick ≥ 2 s late without sleep means the
-     * process or main thread was frozen/blocked (for example by a vendor background freezer).
+     * sampled thread woke or ran late. These clocks alone cannot identify the cause.
      */
     fun describeTick(realtimeDelta: Long, uptimeDelta: Long, expectedMs: Long): String? {
         val sleep = deepSleepMs(realtimeDelta, uptimeDelta)
@@ -23,19 +23,33 @@ internal object PowerDiagnostics {
         return buildString {
             append("计时器迟到 ").append(late).append(" ms（应隔 ").append(expectedMs).append(" ms，实际 ").append(realtimeDelta).append(" ms）")
             if (sleep >= 500) append("；期间 CPU 深度休眠 ").append(sleep).append(" ms")
-            else append("；CPU 未休眠，进程或主线程被冻结/阻塞")
+            else append("；CPU 未休眠，采样线程执行延迟，原因待结合运行时数据判断")
         }
     }
 
     /**
-     * Watchdog variant: the 500 ms watchdog thread overslept by ≥ 1 s. With no deep sleep the whole
-     * process (every thread) was not scheduled, which is what a vendor freezer does.
+     * Watchdog variant measures this thread's late wake. It cannot establish a process freeze.
      */
     fun describeStall(realtimeDelta: Long, uptimeDelta: Long, expectedMs: Long): String? {
         val late = (realtimeDelta - expectedMs).coerceAtLeast(0)
         if (late < 1000) return null
         val sleep = deepSleepMs(realtimeDelta, uptimeDelta)
-        return "进程停顿 $late ms" + if (sleep >= 500) "（期间 CPU 深度休眠 $sleep ms）" else "（CPU 未休眠，整个进程未被调度/被冻结）"
+        return "线程晚醒，停顿 $late ms" + if (sleep >= 500) "（期间 CPU 深度休眠 $sleep ms）" else "（CPU 未休眠，调度或执行延迟原因待查）"
+    }
+
+    fun runtimeSample(context: Context): RuntimeDiagnostics.Sample {
+        val power = context.getSystemService(PowerManager::class.java)
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val importance = runCatching {
+            ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState).importance
+        }.getOrNull()
+        val stats = runCatching { android.os.Debug.getRuntimeStats() }.getOrNull()
+        val runtime = Runtime.getRuntime()
+        return RuntimeDiagnostics.Sample(android.os.SystemClock.elapsedRealtime(),
+            runCatching { android.os.Process.getElapsedCpuTime() }.getOrNull(),
+            stats?.get("art.gc.gc-count")?.toLongOrNull(), stats?.get("art.gc.gc-time")?.toLongOrNull(),
+            runtime.totalMemory() - runtime.freeMemory(),
+            "亮屏=${power?.isInteractive ?: "不可用"}，锁屏=${keyguard?.isKeyguardLocked ?: "不可用"}，进程重要性=${importance ?: "不可用"}")
     }
 
     /** Process importance, standby bucket, thermal status and battery (power-policy context for freezes). */
