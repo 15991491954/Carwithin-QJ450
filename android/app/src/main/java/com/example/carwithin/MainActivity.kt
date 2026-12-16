@@ -113,9 +113,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -656,8 +659,8 @@ class MainActivity : ComponentActivity() {
                                             external = !backgroundUnrestricted) {
                                             open("package:$packageName", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                                         }
-                                        Text("如果系统限制 CarWithin 后台活动，CarLife 画面和仪表更新可能暂停。点击可打开应用设置；建议允许后台运行并设为电池不优化。此设置不能保证锁屏后持续投屏。",
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        if (!backgroundUnrestricted) Text("系统可能会暂停后台投屏。点击上方可打开设置。",
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Rule()
@@ -674,8 +677,8 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
-                                        Text("本机 CarLife 请求的帧率。九号 5 寸投屏最高 30 FPS，其他仪表使用各自的预设。",
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        if (state.model == InstrumentModel.NINEBOT_FIVE) Text("九号 5 寸最高支持 30 FPS。",
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Rule()
@@ -728,8 +731,7 @@ class MainActivity : ComponentActivity() {
                                             Rule()
                                             Setting(Icons.Outlined.CheckCircle, if (unrestricted) Green else Orange, "锁屏继续投屏",
                                                 if (unrestricted) "已允许" else "去设置", external = !unrestricted) { openAppDetails() }
-                                            Text("适用于 OPPO Car+ 与小米 CarWith。启动后在车机画面打开手机版高德；Car+ 点左栏图标可返回当前导航。" +
-                                                "小米手机需把本应用「省电策略」设为「无限制」，否则锁屏几秒后系统会冻结本应用，画面停止。",
+                                            Text("适用于 OPPO Car+ 与小米 CarWith。锁屏后画面停止时，请将本应用的省电策略设为“无限制”。",
                                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1027,8 +1029,6 @@ class MainActivity : ComponentActivity() {
                             color = colors.onSurfaceVariant)
                     }
                 }
-                Text("使用兼容的车联组件运行 CarLife，并在本机查看画面。",
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Surface(color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
                     shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1047,11 +1047,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost) {
-                    Text(
-                        if (LocalCarLifeHost.HONOR in installedHosts) "可手动选择荣耀车联，也可安装独立百度 CarLife+。"
-                        else "请在荣耀应用市场安装独立百度 CarLife+（包名 com.baidu.carlife），再返回重试。",
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text(if (LocalCarLifeHost.HONOR in installedHosts) "请选择荣耀车联，或安装百度 CarLife+。"
+                        else "请安装百度 CarLife+ 后重试。",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 ModelSelector(service, state)
                 Button(
@@ -1105,6 +1103,7 @@ class MainActivity : ComponentActivity() {
                             FilledTonalButton(onClick = {
                                 getSystemService(android.content.ClipboardManager::class.java)
                                     .setPrimaryClip(android.content.ClipData.newPlainText("局域网浏览器地址", address))
+                                android.widget.Toast.makeText(this@MainActivity, "已复制", android.widget.Toast.LENGTH_SHORT).show()
                             }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp)) {
                                 Icon(ImageVector.vectorResource(R.drawable.ic_copy_address), null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(5.dp))
@@ -1146,15 +1145,12 @@ class MainActivity : ComponentActivity() {
                     Text(state.vehicleLabel.ifBlank { "摩托车仪表连接" },
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
-                Text(
-                    when {
-                        state.connecting -> "连接期间请保持仪表在投屏页面。"
-                        state.connected -> state.output
-                        else -> "让仪表进入投屏模式，再到连接设置扫描并选择仪表。"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(state.connection, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(instrumentStatusText(state.connecting, state.connected, state.outputRunning),
+                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                if (state.connecting || state.outputRunning ||
+                    (!state.connected && state.connection != "仪表未连接")) {
+                    Text(state.connection, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
                 FilledTonalButton(onClick = showOutput, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = colors.primaryContainer, contentColor = colors.primary,
@@ -1168,40 +1164,77 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ModelSelector(service: ProjectionService, state: ProjectionState) {
         var expanded by remember { mutableStateOf(false) }
-        var brand by remember { mutableStateOf<String?>(null) }
+        var brand by rememberSaveable { mutableStateOf<String?>(null) }
+        var query by rememberSaveable { mutableStateOf("") }
         val enabled = !state.carLifeRunning && !state.outputRunning && !state.connected && !state.connecting
         fun dismiss() {
             expanded = false
             brand = null
+            query = ""
         }
         Box {
             Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title, enabled = enabled, selector = true) {
                 expanded = true
             }
-            DropdownMenu(expanded && enabled, ::dismiss, modifier = Modifier.widthIn(min = 216.dp)) {
-                val choose: (InstrumentModel) -> Unit = { model ->
-                    service.selectModel(model)
-                    dismiss()
-                }
-                OutputPresetItem(InstrumentModel.BROWSER, state.model, choose)
-                HorizontalDivider()
-                instrumentBrands.forEach { (name, models) ->
-                    val showModels = brand == name
-                    DropdownMenuItem(
-                        text = { Text(name, fontWeight = if (showModels) FontWeight.SemiBold else FontWeight.Normal) },
-                        onClick = { brand = if (showModels) null else name },
-                        leadingIcon = { OutputSelectionMark(state.model in models) },
-                        trailingIcon = {
-                            Icon(
-                                if (showModels) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                if (showModels) "收起" else "展开",
+            if (expanded && enabled) Dialog(onDismissRequest = ::dismiss,
+                properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(0.92f).heightIn(max = 620.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 6.dp,
+                ) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("选择输出设备", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("搜索品牌或车型") },
+                            trailingIcon = if (query.isNotEmpty()) ({
+                                IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "清除搜索") }
+                            }) else null,
+                        )
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            val choose: (InstrumentModel) -> Unit = { model ->
+                                service.selectModel(model)
+                                dismiss()
+                            }
+                            val matchingBrands = filterInstrumentBrands(
+                                instrumentBrands.map { (name, models) -> name to models.map(InstrumentModel::title) }, query,
                             )
-                        },
-                    )
-                    if (showModels) {
-                        models.forEach { model ->
-                            OutputPresetItem(model, state.model, choose, Modifier.padding(start = 18.dp))
+                            val modelByTitle = instrumentBrands.flatMap { it.second }.associateBy(InstrumentModel::title)
+                            OutputPresetItem(InstrumentModel.BROWSER, state.model, choose)
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            matchingBrands.forEach { (name, titles) ->
+                                val showModels = query.isNotBlank() || brand == name
+                                DropdownMenuItem(
+                                    text = { Text(name, fontWeight = if (showModels) FontWeight.SemiBold else FontWeight.Normal) },
+                                    onClick = { if (query.isBlank()) brand = if (showModels) null else name },
+                                    leadingIcon = { OutputSelectionMark(instrumentBrands.first { it.first == name }.second.contains(state.model)) },
+                                    trailingIcon = {
+                                        Icon(
+                                            if (showModels) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                            contentDescription = if (showModels) "收起车型" else "展开车型",
+                                        )
+                                    },
+                                )
+                                if (showModels) {
+                                    titles.forEach { title ->
+                                        modelByTitle[title]?.let { model ->
+                                            OutputPresetItem(model, state.model, choose, Modifier.padding(start = 16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (query.isNotBlank() && matchingBrands.isEmpty()) {
+                                Text("没有找到匹配车型", Modifier.padding(16.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
+                        TextButton(onClick = ::dismiss, modifier = Modifier.align(Alignment.End)) { Text("取消") }
                     }
                 }
             }
@@ -1328,6 +1361,12 @@ class MainActivity : ComponentActivity() {
             if (state.outputRunning) {
                 Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
             } else {
+                if (!state.connected || !state.carLifeRunning) {
+                    Text(if (!state.connected) "请先连接仪表" else "请先启动 CarLife",
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
                     service.startOutput(false)
                 }
@@ -1348,8 +1387,8 @@ class MainActivity : ComponentActivity() {
         val scan by service.thinkerRideScanner.state.collectAsState()
         val selected = state.thinkerRideDevice
         Group("仪表蓝牙") {
-            Text("先扫描并选择自己的仪表蓝牙。开始投屏后，请按仪表提示确认配对，并在连接过程中长按仪表向上键（UP）开启投屏。",
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+            Text("投屏时按仪表提示配对，并长按 UP 键开启投屏。",
+                Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, selected?.name ?: "未选择仪表蓝牙", selected?.address, chevron = false)
             Rule()
@@ -1377,8 +1416,8 @@ class MainActivity : ComponentActivity() {
         val scan by service.easyConnBleScanner.state.collectAsState()
         val remembered = state.easyConnBleDevice
         Group("亿连蓝牙配网") {
-            Text("请关闭手机个人热点、保持 Wi-Fi 与蓝牙开启，并在仪表进入「连接设置 → WIFI连接」二维码页面。点击仪表蓝牙（如 KY055D46）后会自动完成配网并建网。",
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+            Text("关闭手机热点，保持 Wi-Fi 和蓝牙开启，并在仪表打开“WIFI连接”页面。",
+                Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
             if (remembered != null) {
                 Rule()
                 Setting(Icons.Outlined.CheckCircle, Blue,
@@ -1443,6 +1482,7 @@ class MainActivity : ComponentActivity() {
     private fun VehiclePairing(service: ProjectionService, state: ProjectionState) {
         val ble by service.vehicleBle.state.collectAsState()
         val available = !state.carLifeRunning && !state.outputRunning
+        var forgetting by remember { mutableStateOf<NinebotVehicle?>(null) }
         Group("九号车辆配对") {
             Text(ble.status, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
                 color = if (ble.pressButton) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -1477,9 +1517,25 @@ class MainActivity : ComponentActivity() {
                 }
                 Rule()
                 Setting(Icons.Outlined.Close, Red, "删除本机配对", enabled = available && !ble.busy) {
-                    service.vehicleBle.forget(vehicle)
+                    forgetting = vehicle
                 }
             }
+        }
+        forgetting?.let { vehicle ->
+            AlertDialog(
+                onDismissRequest = { forgetting = null },
+                title = { Text("删除已配对车辆？") },
+                text = { Text("${vehicle.name}（${vehicle.address}）") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        service.vehicleBle.forget(vehicle)
+                        forgetting = null
+                    }) { Text("删除") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { forgetting = null }) { Text("取消") }
+                },
+            )
         }
     }
 
