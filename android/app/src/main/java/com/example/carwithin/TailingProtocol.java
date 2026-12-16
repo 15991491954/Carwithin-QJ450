@@ -41,7 +41,7 @@ public final class TailingProtocol {
         byte[] h=exact(in,16);ByteBuffer b=ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN);
         int command=b.getInt(),size=b.getInt(),check=b.getInt(),reserved=b.getInt();
         if(size<16||size>65536||check!=(command^size)||(!allowInstrumentTag&&reserved!=0))
-            throw new IOException("PXC 控制帧格式不匹配，命令 0x"+Integer.toHexString(command));
+            throw new java.net.ProtocolException("PXC 控制帧格式不匹配，命令 0x"+Integer.toHexString(command));
         return new Message(command,reserved,exact(in,size-16));
     }
     public static byte[] exact(InputStream in,int size)throws IOException {

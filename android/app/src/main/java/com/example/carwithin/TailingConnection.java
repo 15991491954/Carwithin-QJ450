@@ -86,6 +86,9 @@ final class TailingConnection implements AutoCloseable {
     private volatile boolean closed;
     private volatile Socket video;
     private volatile IOException failure;
+    private volatile boolean callbackAccepted;
+    private volatile boolean wakeAccepted;
+    private IOException lastProbeFailure;
     private final android.content.Context context;
     private KeyPair keys;
     private volatile String instrumentIdentity;
@@ -105,47 +108,117 @@ final class TailingConnection implements AutoCloseable {
         }
         listener.stats(brand()+" Wi-Fi 已连接 · 正在协商投屏会话");
         listener.step("EasyConn 监听端口", "本地 "+route.local()+" 的 10922/10921/10920 已就绪，仪表地址 "+route.remote());
+        int probes = 0;
         for (int attempt=1; ; attempt++) {
-            try (Socket s=profile.qianjiang()?outbound(10930,500):outbound(10930)) {
-                String packageName=instrumentPackage(profile);
-                listener.step("EasyConn 探测 10930", "第"+attempt+"次连接成功，发送投屏请求（package="+packageName+"）");
-                s.getOutputStream().write(TailingProtocol.message(0x70000010,new JSONObject()
-                    .put("phoneType",profile.zontes150D()?"iOS":"Android").put("packageName",packageName).toString()));
-                TailingProtocol.Message reply=TailingProtocol.read(s.getInputStream(),zeeho() || profile.easyConn());
-                boolean accepted=reply.command()==0x70000011&&json(reply).optBoolean("status");
-                String hex="0x"+Integer.toHexString(reply.command());
-                if(accepted) listener.ok("EasyConn 投屏请求应答", hex+" status=true");
-                else listener.fail("EasyConn 投屏请求应答", hex+" status=false，仪表未接受投屏请求");
-                if(!accepted) throw new IOException("仪表未接受投屏连接请求");
-                listener.log(brand()+" 10930 唤醒成功");
+            try {
+                if (profile.qianjiang() && (closed || cancelled || callbackAccepted)) break;
+                probes = attempt;
+                probeWake(attempt, Long.MAX_VALUE);
                 break;
             } catch (IOException error) {
+                lastProbeFailure = error;
                 listener.fail("EasyConn 探测 10930", "第"+attempt+"次连接失败："+Errors.text(error));
                 if (profile.hondaWake() && identified.getCount()==0) break;
                 if (profile.qianjiang()) {
-                    if(shouldRetryEasyConnProbe(true,attempt,shouldAbortSessionWait(closed,cancelled))) {
-                        listener.warn("EasyConn 重试 10930", "第"+attempt+"次探测未收到有效应答；按 SDK 策略使用 500ms 连接/读取超时立即重试（最多 4 次）");
-                        continue;
-                    }
-                    listener.warn("EasyConn 等待仪表回连", "探测重试已用尽，继续等待仪表主动连接（最长 60 秒）");
+                    if (error instanceof ProtocolException) break;
+                    if(shouldRetryEasyConnProbe(true,attempt,shouldAbortSessionWait(closed,cancelled))) continue;
+                    if (!closed && !cancelled) listener.warn("EasyConn 等待仪表回连", "首轮探测结束，保留监听并每2秒重试，等待期限60秒");
                     break;
                 }
                 if (!profile.easyConn() || attempt==4 || closed) throw error;
                 Thread.sleep(1200);
             }
         }
-        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(profile.qianjiang()?60:20);
+        QjProbeRetry retry = new QjProbeRetry(System.nanoTime()/1_000_000);
+        long deadline=profile.qianjiang()?retry.deadline*1_000_000:System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
         while(!shouldAbortSessionWait(closed,cancelled) && failure==null && (identified.getCount()!=0||videoArrived.getCount()!=0||mediaStarted.getCount()!=0||(profile.usesNewZeehoMedia() && reverseControl==null))) {
+            if (wakeAccepted || callbackAccepted || lastProbeFailure instanceof ProtocolException) retry.progress();
             if(System.nanoTime()>=deadline) {
-                listener.fail("EasyConn 会话等待超时",
-                    "身份="+(identified.getCount()==0?"已收到":"未收到")+"，画面通道="+(videoArrived.getCount()==0?"已建立":"未建立")+"，媒体启动="+(mediaStarted.getCount()==0?"已请求":"未请求"));
-                throw new SocketTimeoutException(brand()+"会话未就绪，请退出官方投屏后重试；必要时重新连接仪表");
+                String stage = "身份="+(identified.getCount()==0?"已收到":"未收到")+"，画面通道="+(videoArrived.getCount()==0?"已建立":"未建立")+"，媒体启动="+(mediaStarted.getCount()==0?"已请求":"未请求");
+                listener.fail("EasyConn 会话等待超时", stage);
+                SocketTimeoutException timeout = new SocketTimeoutException(profile.qianjiang()?brand()+"会话未就绪，"+stage+
+                    (!wakeAccepted && !callbackAccepted ? "；TCP 10930 最后探测："+lastProbeFailure : ""):
+                    brand()+"会话未就绪，请退出官方投屏后重试；必要时重新连接仪表");
+                if (profile.qianjiang() && !wakeAccepted && lastProbeFailure != null) timeout.initCause(lastProbeFailure);
+                throw timeout;
+            }
+            if (profile.qianjiang() && retry.shouldProbe(System.nanoTime()/1_000_000)) {
+                try {
+                    if (canProbe()) {
+                        listener.stats("Wi-Fi 已连接 · 仪表服务暂未就绪，正在重试");
+                        probeWake(++probes, deadline);
+                    }
+                } catch (IOException error) {
+                    lastProbeFailure = error;
+                    listener.warn("EasyConn 重探 TCP 10930", Errors.text(error));
+                } finally { retry.attempted(System.nanoTime()/1_000_000); }
             }
             Thread.sleep(50);
         }
         IOException startupProblem=startupProblem(failure,cancelled,closed,brand(),profile.qianjiang());
         if(startupProblem!=null) throw startupProblem;
         listener.ok(brand()+"投屏会话", "已就绪：TCP"+videoPort()+"，等待仪表逐帧请求");
+    }
+
+    private synchronized boolean canProbe() {
+        return !callbackAccepted && !wakeAccepted && !closed && !cancelled;
+    }
+
+    private void probeWake(int attempt, long deadlineNs) throws Exception {
+        long began = System.nanoTime();
+        Socket socket = null;
+        try {
+            if (profile.qianjiang() && !canProbe()) return;
+            long remainingMs = (deadlineNs-System.nanoTime())/1_000_000;
+            if (remainingMs <= 0) throw new SocketTimeoutException("TCP 10930 启动等待期限已到");
+            socket = profile.qianjiang() ? outbound(10930,(int)Math.min(500, remainingMs)) : outbound(10930);
+            try (Socket s = socket) {
+                if (profile.qianjiang() && (closed || cancelled || callbackAccepted)) return;
+                String packageName=instrumentPackage(profile);
+                listener.step("EasyConn 探测 10930", "第"+attempt+"次连接成功，发送投屏请求（package="+packageName+"）");
+                s.getOutputStream().write(TailingProtocol.message(0x70000010,new JSONObject()
+                    .put("phoneType",profile.zontes150D()?"iOS":"Android").put("packageName",packageName).toString()));
+                InputStream input = profile.qianjiang() ? new ProbeInput(s, Math.min(deadlineNs, System.nanoTime()+500_000_000L)) : s.getInputStream();
+                TailingProtocol.Message reply=TailingProtocol.read(input,zeeho() || profile.easyConn());
+                boolean accepted;
+                try { accepted=reply.command()==0x70000011&&json(reply).optBoolean("status"); }
+                catch (org.json.JSONException error) {
+                    if (!profile.qianjiang()) throw error;
+                    ProtocolException invalid = new ProtocolException("TCP 10930 应答 JSON 格式不符");
+                    invalid.initCause(error);
+                    throw invalid;
+                }
+                String hex="0x"+Integer.toHexString(reply.command());
+                if(accepted) listener.ok("EasyConn 投屏请求应答", hex+" status=true");
+                else listener.fail("EasyConn 投屏请求应答", hex+" status=false，仪表未接受投屏请求");
+                if(!accepted) {
+                    if (profile.qianjiang()) throw new ProtocolException("TCP 10930 仪表未接受投屏连接请求，命令="+hex);
+                    throw new IOException("仪表未接受投屏连接请求");
+                }
+                wakeAccepted = true;
+                listener.log(brand()+" 10930 唤醒成功");
+            }
+        } finally {
+            if (socket != null) resources.remove(socket);
+            if (profile.qianjiang()) listener.log("EasyConn TCP 10930 探测结束，第"+attempt+"次，耗时"+
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-began)+"ms，唤醒接受="+wakeAccepted+
+                "，回连="+callbackAccepted+"，取消="+(closed||cancelled));
+        }
+    }
+
+    /** Bound the complete response, including peers sending a partial header one byte at a time. */
+    static final class ProbeInput extends FilterInputStream {
+        private final Socket socket;
+        private final long deadline;
+        ProbeInput(Socket socket, long deadline) throws IOException {
+            super(socket.getInputStream()); this.socket=socket; this.deadline=deadline;
+        }
+        @Override public int read(byte[] b,int off,int len) throws IOException {
+            long remaining=deadline-System.nanoTime();
+            if(remaining<=0) throw new SocketTimeoutException("TCP 10930 完整应答等待超时");
+            socket.setSoTimeout((int)Math.max(1, Math.min(500, (remaining+999999)/1000000)));
+            return in.read(b,off,len);
+        }
     }
     /** 启动等待后的结果。钱江必须优先暴露通道失败，其他 profile 保留原有取消优先级。 */
     static IOException startupProblem(IOException failure,boolean cancelled,boolean closed,String brand,boolean qianjiang) {
@@ -176,8 +249,13 @@ final class TailingConnection implements AutoCloseable {
     }
     private Socket outbound(int port)throws IOException { return outbound(port,3000); }
     private Socket outbound(int port,int timeoutMs)throws IOException {
-        Socket s=track(new Socket());if(route.network()!=null)route.network().bindSocket(s);
-        s.bind(new InetSocketAddress(route.local(),0));s.connect(new InetSocketAddress(route.remote(),port),timeoutMs);s.setSoTimeout(timeoutMs);return s;
+        Socket s=track(new Socket());
+        try {
+            if(route.network()!=null)route.network().bindSocket(s);
+            s.bind(new InetSocketAddress(route.local(),0));s.connect(new InetSocketAddress(route.remote(),port),timeoutMs);s.setSoTimeout(timeoutMs);return s;
+        } catch(IOException | RuntimeException error) {
+            resources.remove(s);try{s.close();}catch(IOException ignored){}throw error;
+        }
     }
     static boolean shouldRetryEasyConnProbe(boolean qianjiang,int attempt,boolean isClosed) {
         return qianjiang && !isClosed && attempt<4;
@@ -187,6 +265,7 @@ final class TailingConnection implements AutoCloseable {
             while(!closed) {
                 Socket s=track(server.accept());
                 if(!route.remote().equals(s.getInetAddress())){listener.warn("EasyConn 拒绝来源", s.getInetAddress()+"（期望 "+route.remote()+"）TCP "+port);s.close();continue;}
+                synchronized (this) { callbackAccepted = true; }
                 listener.step("EasyConn 仪表回连", "TCP "+port+" 来自 "+s.getInetAddress());
                 s.setTcpNoDelay(true);s.setSoTimeout(10000);
                 try{s.setKeepAlive(true);}catch(IOException ignored){}
@@ -1224,6 +1303,9 @@ final class TailingConnection implements AutoCloseable {
         // Wake a blocked frame request and abort the startup wait so ports are released promptly.
         videoCancelled=true;
         cancelled=true;
+        if (profile.qianjiang()) for (Closeable resource : resources) {
+            if (resource instanceof Socket probe && probe.getPort()==10930) try { probe.close(); } catch(IOException ignored) {}
+        }
         if(socket!=null)try{socket.shutdownInput();}
         catch(IOException ignored){}
     }

@@ -10,6 +10,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -22,22 +23,29 @@ class QjDashboardVideoTest {
 
     @Test fun encodedFramesAndManualStop() = stream(false)
     @Test fun videoEofReportsPortAndEndsSession() = stream(true)
+    @Test fun wakeServiceOpeningAfterInitialRefusalsStillStreams() = stream(false, true)
 
-    private fun stream(videoEof: Boolean) {
+    private fun stream(videoEof: Boolean, delayedWake: Boolean = false) {
         val worker = Executors.newSingleThreadExecutor()
         val logs = CopyOnWriteArrayList<String>()
         val events = CopyOnWriteArrayList<String>()
+        val refused = CountDownLatch(4)
         val session = MirrorSession(InstrumentationRegistry.getInstrumentation().targetContext,
             P2pController.Route(null, "lo", local, local, null), null, false,
             InstrumentModel.QJ_SAISAI450_5.profile, null, object : MirrorSession.Listener {
                 override fun stats(message: String) = Unit
-                override fun log(message: String) { logs.add(message) }
+                override fun log(message: String) {
+                    logs.add(message)
+                    if (message.contains("探测 10930") && message.contains("连接失败")) refused.countDown()
+                }
                 override fun finished() { events.add("finished") }
                 override fun transportLost(reason: String) { events.add("lost") }
             })
         try {
+            val delayedRun = if (delayedWake) worker.submit { session.run() } else null
+            if (delayedWake) assertTrue(logs.joinToString("\n"), refused.await(6, TimeUnit.SECONDS))
             ServerSocket(10930, 1, local).apply { soTimeout = 8000 }.use { wake ->
-                val running = worker.submit { session.run() }
+                val running = delayedRun ?: worker.submit { session.run() }
                 wake.accept().use { peer ->
                     peer.soTimeout = 4000
                     val request = TailingProtocol.read(peer.getInputStream())
