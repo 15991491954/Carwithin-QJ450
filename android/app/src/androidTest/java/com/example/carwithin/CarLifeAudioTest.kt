@@ -7,6 +7,32 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CarLifeAudioTest {
+    @Test fun routeRefreshReachesActiveAndFinishingPlayers() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = context.getSystemService(android.media.AudioManager::class.java)
+        val speaker = manager.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+            .first { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        var device: android.media.AudioDeviceInfo? = speaker
+        val audio = CarLifeAudio(null, navigation = true, physicalOutput = { device }, qj450 = true)
+        try {
+            val players = List(2) { index ->
+                audio.configure(16000, 1, 16)
+                audio.accept(ByteArray(64000), false)
+                val player = field(audio, "track")
+                if (index == 0) audio.endPrompt()
+                player
+            }
+            players.forEach { assertEquals(speaker.id, (field(it, "track") as android.media.AudioTrack).preferredDevice?.id) }
+            device = null
+            audio.refreshRoute()
+            players.forEach { assertNull((field(it, "track") as android.media.AudioTrack).preferredDevice) }
+            device = speaker
+            audio.refreshRoute()
+            players.forEach { assertEquals(speaker.id, (field(it, "track") as android.media.AudioTrack).preferredDevice?.id) }
+        } finally { audio.close() }
+        audio.refreshRoute()
+    }
+
     @Test fun pauseCancelsPlayingAndQueuedPrompts() {
         val audio = CarLifeAudio(null, navigation = true, qj450 = true)
         try {

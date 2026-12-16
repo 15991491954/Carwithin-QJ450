@@ -11,6 +11,16 @@ import android.util.Log
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 
+/** Prefer a sole physical output. Multiple outputs follow the user's system route. */
+internal fun qjPhysicalOutputIndex(outputTypes: List<Int>): Int? {
+    val externalTypes = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET)
+    val external = outputTypes.indices.filter { outputTypes[it] in externalTypes }
+    return if (external.isEmpty()) outputTypes.indexOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).takeIf { it >= 0 }
+        else external.singleOrNull()
+}
+
 internal class BrowserAudioFeed {
     private val listeners = mutableSetOf<ArrayBlockingQueue<ByteArray>>()
 
@@ -177,6 +187,17 @@ internal class CarLifeAudio(
     }
 
     @Synchronized
+    fun refreshRoute() {
+        if (closed) return
+        val output = physicalOutput ?: return
+        runCatching {
+            val device = output()
+            track?.route(device)
+            draining.forEach { it.route(device) }
+        }.onFailure { Log.w("CarWithinAudio", "刷新手机音频输出失败", it) }
+    }
+
+    @Synchronized
     fun endPrompt() {
         if (!qj450 || !navigation) return reset()
         track?.let {
@@ -233,6 +254,10 @@ private class PhoneAudioOutput(
     fun finish() {
         finishing = true
         queue.offer(ByteArray(0))
+    }
+
+    fun route(device: AudioDeviceInfo?) {
+        if (!closed) runCatching { track.setPreferredDevice(device) }
     }
 
     fun send(pcm: ByteArray) {

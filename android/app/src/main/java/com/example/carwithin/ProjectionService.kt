@@ -1427,9 +1427,10 @@ class ProjectionService : Service() {
         super.onDestroy()
     }
 
-    private fun carWithPhysicalOutput(): android.media.AudioDeviceInfo? {
+    private fun carWithPhysicalOutput(respectSystemRoute: Boolean = false): android.media.AudioDeviceInfo? {
         val audio = getSystemService(android.media.AudioManager::class.java)
         val outputs = audio.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+        if (respectSystemRoute) return qjPhysicalOutputIndex(outputs.map { it.type })?.let { outputs[it] }
         val externalTypes = setOf(
             android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
             android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -1447,11 +1448,12 @@ class ProjectionService : Service() {
                                        private val retryStarterRestart: Boolean,
                                        private val instrumentDecodeFps: Int) : CarLifeLink.Callback, H264Decoder.Listener {
         val browserAudio = if (wifiSound) BrowserAudioFeed() else null
+        private val qj450 = state.value.model == InstrumentModel.QJ_SAISAI450_5
         // Xiaomi CarWith and vivo Jovi InCar (com.vivo.car.networking) both register a loopback AudioMix
         // on USAGE_MEDIA for the CarLife session, so our replay must opt out and pick a real output.
         private val physicalOutput: (() -> android.media.AudioDeviceInfo?)? =
-            if (host == LocalCarLifeHost.XIAOMI || host == LocalCarLifeHost.VIVO_JOVI) ::carWithPhysicalOutput else null
-        private val qj450 = state.value.model == InstrumentModel.QJ_SAISAI450_5
+            if (host == LocalCarLifeHost.XIAOMI || host == LocalCarLifeHost.VIVO_JOVI ||
+                (qj450 && host == LocalCarLifeHost.OPPO)) ({ carWithPhysicalOutput(qj450) }) else null
         private val mediaAudio = CarLifeAudio(browserAudio, navigation = false, excludeFromCapture = physicalOutput != null,
             physicalOutput = physicalOutput, qj450 = qj450)
         private val navigationAudio = CarLifeAudio(null, navigation = true, excludeFromCapture = physicalOutput != null,
@@ -1501,6 +1503,18 @@ class ProjectionService : Service() {
         private var lastPts = 0L
         private var lastReport = 0L
         @Volatile private var closed = false
+        private val devices = object : android.media.AudioDeviceCallback() {
+            private fun refresh() {
+                if (source !== this@CarLifeSession || closed) return
+                mediaAudio.refreshRoute()
+                navigationAudio.refreshRoute()
+            }
+            override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) = refresh()
+            override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) = refresh()
+        }
+        private val routing = if (!qj450 || physicalOutput == null) null else runCatching {
+            getSystemService(android.media.AudioManager::class.java).also { it.registerAudioDeviceCallback(devices, main) }
+        }.getOrNull()
         @Volatile var hasPicture = false
             private set
 
@@ -1770,6 +1784,7 @@ class ProjectionService : Service() {
         fun close() {
             val started = SystemClock.elapsedRealtime()
             closed = true
+            runCatching { routing?.unregisterAudioDeviceCallback(devices) }
             link.stop()
             val linkStopped = SystemClock.elapsedRealtime()
             mediaAudio.close()
