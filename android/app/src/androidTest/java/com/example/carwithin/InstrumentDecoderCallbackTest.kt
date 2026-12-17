@@ -43,9 +43,14 @@ class InstrumentDecoderCallbackTest {
                 type.getDeclaredMethod("enableInstrument", Boolean::class.javaPrimitiveType).invoke(current, true)
                 val old = field(current, "instrumentDecoder")
                 (current as H264Decoder.Listener).onInputStarved(1)
-                @Suppress("UNCHECKED_CAST")
-                val bridge = field(active, "gpuBridge") as GpuDecodeBridge<android.view.Surface>
-                bridge.attach(surface)
+                val ip = InetAddress.getByName("127.0.0.1") as Inet4Address
+                lateinit var output: InstrumentOutput
+                output = InstrumentOutput(active, P2pController.Route(null, "lo", ip, ip, null),
+                    InstrumentModel.QJ_SAISAI450_5.profile!!, null, OutputDisplayArea(),
+                    onStatus = {}, onLog = {}, onFinished = {}, onTransportLost = {},
+                    onDecodePathChanged = { current.javaClass.getDeclaredMethod("refreshInstrumentPath", InstrumentOutput::class.java).invoke(current, output) })
+                set(active, "output", output)
+                output.gpuBridge.attach(surface)
                 assertNotSame(old, field(current, "instrumentDecoder"))
                 val recovery = field(current, "keyFrameRecovery") as KeyFrameRecovery
                 assertNull("new decoder IDR was attributed to old starvation", recovery.onKeyFrame(android.os.SystemClock.elapsedRealtime()))
@@ -57,7 +62,7 @@ class InstrumentDecoderCallbackTest {
         } finally {
             instrumentation.runOnMainSync {
                 session?.let { it.javaClass.getDeclaredMethod("close").invoke(it) }
-                service?.let { set(it, "source", null) }
+                service?.let { set(it, "source", null); (field(it, "output") as? InstrumentOutput)?.stop(); set(it, "output", null) }
                 context.unbindService(connection)
             }
             surface.release()

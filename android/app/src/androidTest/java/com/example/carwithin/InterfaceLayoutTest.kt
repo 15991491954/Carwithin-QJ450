@@ -3,6 +3,9 @@ package com.example.carwithin
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -27,7 +30,7 @@ class InterfaceLayoutTest {
         composeRule.onNodeWithText("当前输出").performClick()
         composeRule.onNodeWithText("选择输出设备").assertIsDisplayed()
         composeRule.onNodeWithText("搜索品牌或车型").performTextInput("赛450")
-        composeRule.onNodeWithText("钱江 赛450 5寸（实验）").assertIsDisplayed()
+        composeRule.onNode(hasText("钱江 赛450 5寸（实验）") and hasAnyAncestor(isDialog())).assertIsDisplayed()
     }
 
     @Test

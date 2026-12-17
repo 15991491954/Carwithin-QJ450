@@ -25,7 +25,7 @@ class CarLifeReadTimingTest {
         set(link, "running", true)
         set(link, "videoStarted", true)
         val channel = Class.forName("com.example.carwithin.vendor.carlife.CarLifeLink\$Channel")
-        val video = channel.enumConstants.single { it.toString() == "VIDEO" }
+        val video = checkNotNull(channel.enumConstants).single { it.toString() == "VIDEO" }
         val loop = link.javaClass.getDeclaredMethod("readLoop", channel, Socket::class.java, Int::class.javaPrimitiveType).apply { isAccessible = true }
         ServerSocket(0).use { server ->
             Socket("127.0.0.1", server.localPort).use { peer ->

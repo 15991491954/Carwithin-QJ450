@@ -311,11 +311,6 @@ class ProjectionService : Service() {
     private var apRoute = false
     /** Volatile：赛450 显卡转码时编码线程会经 gpuBridge 读取当前 CarLife 会话。 */
     @Volatile private var source: CarLifeSession? = null
-    /**
-     * 赛450 显卡转码：编码线程 attach/detach 解码 Surface 时同步重建仪表解码器，
-     * detach 返回后解码器已不再写入旧 Surface，编码线程才释放它。
-     */
-    private val gpuBridge = GpuDecodeBridge<Surface> { source?.rebindInstrument() }.also { preview.gpuBridge = it }
     @Volatile private var output: InstrumentOutput? = null
     private var browser: LanPreviewServer? = null
     @Volatile private var browserAvc: BrowserAvcFeed? = null
@@ -1068,6 +1063,7 @@ class ProjectionService : Service() {
             this, target, profile, if (testPattern) null else preview, displayArea(model),
             thinkerRideBle = thinkerRideBle,
             gpuTranscode = gpuTranscode,
+            onDecodePathChanged = { source?.refreshInstrumentPath(session) },
             onProbeConnectTimeouts = { stillWaiting ->
                 main.post {
                     if (output === session && !apRoute && route === target && model == InstrumentModel.QJ_SAISAI450_5) {
@@ -1623,7 +1619,8 @@ class ProjectionService : Service() {
             host?.let { configureHost(it.protocolMinor, it.defersChannels, it.officialDeviceInfo) }
         }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private var instrumentDecoder: H264Decoder? = null
+        @Volatile private var instrumentDecoder: H264Decoder? = null
+        private var instrumentDecoderOwner: InstrumentOutput? = null
         private var instrumentDecoderRecoveries = 0
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null
@@ -1777,7 +1774,7 @@ class ProjectionService : Service() {
             val surface = decoder?.outputSurface
             val progress = decoder?.let { "已送 ${it.queuedFrames}/已解 ${it.decodedFrames}" } ?: "解码器已释放"
             if (surface != null) {
-                val accepted = gpuBridge.reportFailure(surface, message)
+                val accepted = output?.gpuBridge?.reportFailure(surface, message) == true
                 dispatch {
                     record(LogLevel.WARN, "仪表显卡解码器失败（$progress），" +
                         (if (accepted) "等待编码线程退回兼容方式" else "显卡 Surface 已撤回或已有待处理的失败，本次不再登记") + " · $message")
@@ -1808,6 +1805,13 @@ class ProjectionService : Service() {
         private var instrumentFirstQueued = false
         private var instrumentFirstRendered = false
         private var instrumentDecoderLabel = "decoder=未启用"
+        private var deferredInstrumentFrames = 0L
+
+        private fun finishInstrumentDeferral(reason: String) {
+            if (deferredInstrumentFrames == 0L) return
+            decoderEvent("显卡决策等待结束，原因=$reason，暂缓位图送帧=${deferredInstrumentFrames}帧", SystemClock.elapsedRealtime())
+            deferredInstrumentFrames = 0
+        }
 
         private fun decoderEvent(message: String, at: Long, retainAfterClose: Boolean = false) {
             val label = instrumentDecoderLabel
@@ -1870,9 +1874,11 @@ class ProjectionService : Service() {
         @Synchronized
         fun enableInstrument(enabled: Boolean) {
             if ((instrumentDecoder != null) == enabled) return
+            finishInstrumentDeferral(if (enabled) "启用输出" else "停用输出")
             interruptDecoderWait(if (enabled) "启用输出" else "停用输出")
             instrumentDecoder?.release()
             instrumentDecoder = decoderForEnabledOutput(enabled) { newInstrumentDecoder() }
+            if (!enabled) instrumentDecoderOwner = null
             instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
             instrumentWaitingForKey = enabled
             if (enabled) beginDecoderWait("启用输出")
@@ -1881,12 +1887,16 @@ class ProjectionService : Service() {
         }
 
         /** 赛450 显卡转码时解码到编码线程提供的 Surface；否则为原 CPU 位图解码器。 */
-        private fun newInstrumentDecoder(): H264Decoder =
-            H264Decoder(this, instrumentDecodeFps, gpuBridge.surface, state.value.model == InstrumentModel.QJ_SAISAI450_5)
+        private fun newInstrumentDecoder(): H264Decoder {
+            val owner = output
+            instrumentDecoderOwner = owner
+            return H264Decoder(this, instrumentDecodeFps, owner?.gpuBridge?.surface, qj450)
+        }
 
         @Synchronized
         private fun recreateInstrumentDecoder(clearPreview: Boolean) {
             if (closed || instrumentDecoder == null) return
+            finishInstrumentDeferral("Surface重绑")
             interruptDecoderWait("Surface重绑")
             instrumentDecoder?.release()
             instrumentDecoder = newInstrumentDecoder()
@@ -1903,14 +1913,35 @@ class ProjectionService : Service() {
          */
         @Synchronized
         fun rebindInstrument() {
-            if (closed || instrumentDecoder?.outputSurface === gpuBridge.surface) return
+            if (closed || instrumentDecoder?.outputSurface === output?.gpuBridge?.surface) return
             // 清掉位图预览：切到显卡时释放旧位图；运行中退回兼容时，不会把投屏开始前残留的旧画面发给仪表。
             // 锁顺序与 onVideoFrame→onBitmap→preview.update 相同（会话锁 → VideoPreview 锁），不会死锁。
             recreateInstrumentDecoder(clearPreview = true)
         }
 
+        /** Encoder thread only takes the existing session monitor. It never waits for the main thread. */
+        @Synchronized
+        fun refreshInstrumentPath(expected: InstrumentOutput) {
+            if (closed || source !== this) return
+            if (output !== expected) {
+                // stopOutput clears output before the encoder detaches. Release that old Surface
+                // synchronously, but never let stale output events replace a new output's decoder.
+                if (instrumentDecoderOwner === expected && expected.gpuBridge.surface == null && instrumentDecoder?.outputSurface != null) {
+                    rebindInstrument()
+                }
+                return
+            }
+            rebindInstrument()
+            if (!expected.gpuDecisionPending) finishInstrumentDeferral("输出路径已确定")
+        }
+
         private fun feedInstrument(bytes: ByteArray, key: Boolean, width: Int, height: Int) {
             val decoder = instrumentDecoder ?: return
+            if (qj450 && decoder.outputSurface == null && output?.gpuDecisionPending == true && !browserUsesJpeg) {
+                if (++deferredInstrumentFrames == 1L) decoderEvent("显卡路径待决策，暂缓临时位图实际送帧", SystemClock.elapsedRealtime())
+                return
+            }
+            finishInstrumentDeferral("已有画面消费者")
             // 饥饿回调发生在 decoder.feed 内部，所以引发饥饿的那一帧不会被当作恢复用的关键帧。
             if (key) keyFrameRecovery.onKeyFrame(SystemClock.elapsedRealtime())?.let {
                 decoderEvent("饥饿后IDR到达，等待=${it.waitedMs}ms（尚未确认入队）", SystemClock.elapsedRealtime())
@@ -2011,6 +2042,7 @@ class ProjectionService : Service() {
         fun close() {
             val started = SystemClock.elapsedRealtime()
             closed = true
+            finishInstrumentDeferral("会话关闭")
             interruptDecoderWait("会话关闭")
             runCatching { routing?.unregisterAudioDeviceCallback(devices) }
             link.stop()
@@ -2022,6 +2054,7 @@ class ProjectionService : Service() {
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
+            instrumentDecoderOwner = null
             preview.clear()
             val total = SystemClock.elapsedRealtime() - started
             val stopMs = linkStopped - started

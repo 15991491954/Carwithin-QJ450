@@ -127,8 +127,6 @@ internal class VideoPreview {
     private var batteryCard: BatteryCardFrame? = null
     /** 显卡转码：电池卡片版本（变化时编码线程重新生成卡片纹理）。 */
     private var cardVersion = 0L
-    /** 显卡转码：编码线程与 CarLife 会话之间交换解码 Surface（由 ProjectionService 设置）。 */
-    @Volatile var gpuBridge: GpuDecodeBridge<android.view.Surface>? = null
     /** 显卡转码：CarLife 画面尺寸（协商值，解码器输出格式确定后改为实际值）。 */
     @Volatile var gpuSourceSize: Pair<Int, Int>? = null
 
@@ -200,7 +198,8 @@ internal class VideoPreview {
         }
     }
 
-    fun source(profile: StreamProfile, displayArea: OutputDisplayArea, gpuTranscode: Boolean = false): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+    fun source(profile: StreamProfile, displayArea: OutputDisplayArea, gpuTranscode: Boolean = false,
+               gpuBridge: GpuDecodeBridge<android.view.Surface>? = null): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
         private val gpuFrames = if (gpuTranscode) object : MirrorSession.FrameSource.Gpu {
             private var card: Bitmap? = null
             private val gpuCardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -313,11 +312,26 @@ internal class InstrumentOutput(
     onStartupStage: (String) -> Unit = {},
     onFirstFrameSent: () -> Unit = {},
     onProbeConnectTimeouts: (java.util.function.BooleanSupplier) -> Unit = {},
+    private val onDecodePathChanged: () -> Unit = {},
 ) {
     @Volatile var bitmapTarget: H264Decoder.BitmapTarget? = null
         private set
+    @Volatile var gpuDecisionPending = gpuTranscode && profile.qianjiang() && preview != null
+        private set
+    @Volatile private var stopped = false
+    /** Surface ownership follows this output, including when a CarLife source is restarted. */
+    val gpuBridge = GpuDecodeBridge<android.view.Surface> { surface ->
+        // Teardown must synchronously release a decoder still using this Surface.
+        if (!stopped || surface == null) onDecodePathChanged()
+    }
 
-    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea, gpuTranscode), object : MirrorSession.Listener {
+    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile, displayArea, gpuTranscode, gpuBridge), object : MirrorSession.Listener {
+        override fun decodePath(gpu: Boolean) {
+            if (stopped) return
+            gpuDecisionPending = false
+            onDecodePathChanged()
+            onLog("仪表解码路径已确定=${if (gpu) "显卡" else "兼容"}，output=${System.identityHashCode(this@InstrumentOutput)}，事件elapsed=${android.os.SystemClock.elapsedRealtime()}ms")
+        }
         override fun negotiatedSize(width: Int, height: Int) {
             bitmapTarget = H264Decoder.BitmapTarget(width, height)
         }
@@ -337,7 +351,10 @@ internal class InstrumentOutput(
     }, thinkerRideBle)
 
     fun run() = session.run()
-    fun stop() = session.stop()
+    fun stop() {
+        stopped = true
+        session.stop()
+    }
 
     companion object {
         const val WIDTH = 848

@@ -23,6 +23,8 @@ public final class MirrorSession {
         default void firstFrameSent() {}
         /** First four wake probes all timed out while connecting. No connection state is changed. */
         default void probeConnectTimeouts(java.util.function.BooleanSupplier stillWaiting) {}
+        /** Final startup path and runtime fallback, delivered synchronously on the encoder thread. */
+        default void decodePath(boolean gpu) {}
 
         /** 步骤与结果分开写，界面显示成「步骤：结果」。 */
         default void step(String step, String result) { log("▸ " + step + "：" + result); }
@@ -269,6 +271,7 @@ public final class MirrorSession {
                     }
                 }
             }
+            listener.decodePath(gpuTarget != null);
             boolean gpuFresh=false;long gpuCardVersion=Long.MIN_VALUE,sourceOffset=0;
             if (qianjiang) pxc.outputMode(gpuTarget==null?"兼容":"显卡");
             int[] gpuLastLayout=null;String gpuLayoutText="";RuntimeException gpuFailure=null;
@@ -389,6 +392,7 @@ public final class MirrorSession {
                     long sourceCount=source.freshFrames();
                     sourceOffset=sourceCount<0?0:Math.max(0,sourceFrames-sourceCount);
                     gpuTarget=null;gpuFrames=null;gpuFresh=false;gpuFailure=null;
+                    listener.decodePath(false);
                     if (qianjiang) pxc.outputMode("兼容（显卡回退）");
                 }
                 int output;
