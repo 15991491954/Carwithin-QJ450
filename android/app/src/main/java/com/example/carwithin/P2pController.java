@@ -31,6 +31,7 @@ public final class P2pController {
     private WifiP2pManager.Channel channel;
     private Target target;
     private Route route;
+    private long routeEstablishedAt, routeVerifiedAt;
     private int generation, verification;
     private boolean closed, connecting, awaitingGroup;
     private boolean requestedConnection;
@@ -213,6 +214,84 @@ public final class P2pController {
     }
 
     private boolean current(int gen){return !closed&&generation==gen;}
+
+    public String cachedRouteDiagnostics(Route expected) {
+        long now = SystemClock.elapsedRealtime();
+        return "缓存route相同=" + (route == expected) + "，建立距今=" + routeAge(now, routeEstablishedAt) +
+            "，上次核对距今=" + routeAge(now, routeVerifiedAt);
+    }
+
+    private static String routeAge(long now, long at) { return at > 0 ? Math.max(0, now - at) + "ms" : "未知"; }
+
+    /** Main-thread diagnostic only. It must never invoke verify/fail or change the group. */
+    public void inspectRoute(Route expected, java.util.function.BooleanSupplier active, java.util.function.Consumer<String> result) {
+        if (closed || route != expected || !active.getAsBoolean()) return;
+        new RouteInspection(expected, active, result).start();
+    }
+
+    private final class RouteInspection {
+        final Route expected;
+        final int gen = generation;
+        final long began = SystemClock.elapsedRealtime();
+        final java.util.function.BooleanSupplier active;
+        final java.util.function.Consumer<String> result;
+        final Runnable timeout = () -> finish(true);
+        WifiP2pInfo info;
+        WifiP2pGroup group;
+        boolean infoReturned, groupReturned, done;
+        long infoAt, groupAt;
+        String errors = "";
+
+        RouteInspection(Route expected, java.util.function.BooleanSupplier active, java.util.function.Consumer<String> result) {
+            this.expected = expected; this.active = active; this.result = result;
+        }
+        void start() {
+            main.postDelayed(timeout, 1500);
+            if (manager == null || channel == null) { errors = "系统通道不可用"; finish(true); return; }
+            try {
+                manager.requestConnectionInfo(channel, value -> {
+                    if (done) return;
+                    info = value; infoReturned = true; infoAt = SystemClock.elapsedRealtime();
+                    if (groupReturned) finish(false);
+                });
+            } catch (RuntimeException error) { errors += " info查询=" + error; }
+            try {
+                manager.requestGroupInfo(channel, value -> {
+                    if (done) return;
+                    group = value; groupReturned = true; groupAt = SystemClock.elapsedRealtime();
+                    if (infoReturned) finish(false);
+                });
+            } catch (RuntimeException error) { errors += " group查询=" + error; }
+        }
+        void finish(boolean timedOut) {
+            if (done) return;
+            done = true;
+            main.removeCallbacks(timeout);
+            if (!current(gen) || route != expected || !active.getAsBoolean()) return;
+            String iface = "未知", address = "未知";
+            try {
+                NetworkInterface networkInterface = NetworkInterface.getByName(expected.iface());
+                iface = Boolean.toString(networkInterface != null);
+                address = Boolean.toString(networkInterface != null && Collections.list(networkInterface.getInetAddresses()).contains(expected.local()));
+            } catch (Exception error) { errors += " 接口查询=" + error; }
+            WifiP2pDevice owner = group == null ? null : group.getOwner();
+            Boolean targetMatches = groupReturned && group != null && expected.target() != null && owner != null
+                ? expected.target().matchesOwner(owner.deviceName, group.getNetworkName(), owner.deviceAddress) : null;
+            long now = SystemClock.elapsedRealtime();
+            result.accept("P2P只读快照，查询elapsed=" + began + ".." + now + "ms，耗时=" + (now-began) +
+                "ms，等待到期=" + timedOut + "，info回调elapsed=" + (infoReturned ? infoAt : "未返回") +
+                "，group回调elapsed=" + (groupReturned ? groupAt : "未返回") +
+                "，groupFormed=" + (info == null ? "未知" : info.groupFormed) +
+                "，本机组主=" + (info == null ? "未知" : info.isGroupOwner) +
+                "，owner地址匹配=" + (info == null ? "未知" : expected.remote().equals(info.groupOwnerAddress)) +
+                "，group存在=" + (groupReturned ? group != null : "未知") +
+                "，目标匹配=" + (targetMatches == null ? "未知" : targetMatches) +
+                "，组接口=" + (group == null ? "未知" : group.getInterface()) +
+                "，缓存接口=" + expected.iface() + "，接口存在=" + iface + "，本地IP存在=" + address +
+                "，Network=" + (expected.network() == null ? "无（允许本地地址绑定）" : "有") +
+                "，" + cachedRouteDiagnostics(expected) + (errors.isEmpty() ? "" : "，查询异常=" + errors));
+        }
+    }
     private void verify(int gen) {
         if(!awaitingGroup || target==null || !ready())return;
         int check=++verification;
@@ -248,8 +327,10 @@ public final class P2pController {
                     }
                     Route next=new Route(target,iface,local,(Inet4Address)info.groupOwnerAddress,network);
                     connecting=false;
+                    routeVerifiedAt=SystemClock.elapsedRealtime();
                     if(route!=null && route.equals(next))return;
                     if(route!=null)invalidate();route=next;
+                    routeEstablishedAt=routeVerifiedAt=SystemClock.elapsedRealtime();
                     String band=Build.VERSION.SDK_INT>=29?"，P2P 频率 "+group.getFrequency()+" MHz":"";
                     listener.log("身份已核对："+target.mac()+"，"+iface+" "+local.getHostAddress()+" → "+next.remote().getHostAddress()+band);
                     listener.route(next);
@@ -269,7 +350,7 @@ public final class P2pController {
             @Override public void onFailure(int reason){if(current(gen))fail(name+"失败（"+reason+"），请检查 Wi-Fi 和仪表状态");}
         };
     }
-    private void invalidate(){verification++;route=null;listener.route(null);}
+    private void invalidate(){verification++;route=null;routeEstablishedAt=routeVerifiedAt=0;listener.route(null);}
     void cancelSearch() {
         if(!connecting)return;
         boolean cancel=requestedConnection;

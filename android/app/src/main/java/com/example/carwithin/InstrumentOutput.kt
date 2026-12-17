@@ -312,6 +312,7 @@ internal class InstrumentOutput(
     gpuTranscode: Boolean = false,
     onStartupStage: (String) -> Unit = {},
     onFirstFrameSent: () -> Unit = {},
+    onProbeConnectTimeouts: (java.util.function.BooleanSupplier) -> Unit = {},
 ) {
     @Volatile var bitmapTarget: H264Decoder.BitmapTarget? = null
         private set
@@ -327,6 +328,7 @@ internal class InstrumentOutput(
         override fun stats(message: String) = onStatus(message)
         override fun startupStage(stage: String) = onStartupStage(stage)
         override fun firstFrameSent() = onFirstFrameSent()
+        override fun probeConnectTimeouts(stillWaiting: java.util.function.BooleanSupplier) = onProbeConnectTimeouts(stillWaiting)
         override fun finished() = onFinished(null)
         override fun finished(reason: String?) = onFinished(reason)
         override fun transportLost(reason: String) = onTransportLost(reason)

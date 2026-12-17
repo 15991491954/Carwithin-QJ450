@@ -931,6 +931,9 @@ class ProjectionService : Service() {
         }
         val vehicleTarget = if (needsVehicleNavigation) pairedVehicleTarget() else null
         if (route != null && (!needsVehicleNavigation || route?.target() == vehicleTarget)) {
+            if (state.value.model == InstrumentModel.QJ_SAISAI450_5 && !apRoute) {
+                record("赛450复用缓存路由，" + p2p.cachedRouteDiagnostics(route))
+            }
             startOutput(false)
             return
         }
@@ -1065,6 +1068,15 @@ class ProjectionService : Service() {
             this, target, profile, if (testPattern) null else preview, displayArea(model),
             thinkerRideBle = thinkerRideBle,
             gpuTranscode = gpuTranscode,
+            onProbeConnectTimeouts = { stillWaiting ->
+                main.post {
+                    if (output === session && !apRoute && route === target && model == InstrumentModel.QJ_SAISAI450_5) {
+                        p2p.inspectRoute(target, { output === session && route === target && stillWaiting.asBoolean }) { snapshot ->
+                            record(LogLevel.INFO, "output=${System.identityHashCode(session)}，$snapshot")
+                        }
+                    }
+                }
+            },
             onStartupStage = { stage ->
                 main.post { if (output === session) startupStage(stage, startupId) }
             },

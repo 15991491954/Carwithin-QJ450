@@ -118,6 +118,7 @@ final class TailingConnection implements AutoCloseable {
         if (profile.qianjiang()) listener.startupStage("正在唤醒仪表服务 TCP 10930");
         listener.step("EasyConn 监听端口", "本地 "+route.local()+" 的 10922/10921/10920 已就绪，仪表地址 "+route.remote());
         int probes = 0;
+        int connectTimeouts = 0;
         for (int attempt=1; ; attempt++) {
             try {
                 if (profile.qianjiang() && (closed || cancelled || callbackAccepted)) break;
@@ -129,6 +130,8 @@ final class TailingConnection implements AutoCloseable {
                 listener.fail("EasyConn 探测 10930", "第"+attempt+"次连接失败："+Errors.text(error));
                 if (profile.hondaWake() && identified.getCount()==0) break;
                 if (profile.qianjiang()) {
+                    if (error instanceof WakeConnectTimeout) connectTimeouts++;
+                    if (attempt == 4 && connectTimeouts == 4 && canProbe()) listener.probeConnectTimeouts(this::canProbe);
                     if (error instanceof ProtocolException) break;
                     if(shouldRetryEasyConnProbe(true,attempt,shouldAbortSessionWait(closed,cancelled))) continue;
                     if (!closed && !cancelled) listener.warn("EasyConn 等待仪表回连", "首轮探测结束，保留监听并每2秒重试，等待期限60秒");
@@ -258,11 +261,20 @@ final class TailingConnection implements AutoCloseable {
         }
     }
     private Socket outbound(int port)throws IOException { return outbound(port,3000); }
+    static final class WakeConnectTimeout extends SocketTimeoutException {
+        WakeConnectTimeout(SocketTimeoutException cause) { super("TCP 10930 connect超时；" + cause); initCause(cause); }
+    }
     private Socket outbound(int port,int timeoutMs)throws IOException {
         Socket s=track(new Socket());
         try {
             if(route.network()!=null)route.network().bindSocket(s);
-            s.bind(new InetSocketAddress(route.local(),0));s.connect(new InetSocketAddress(route.remote(),port),timeoutMs);s.setSoTimeout(timeoutMs);return s;
+            s.bind(new InetSocketAddress(route.local(),0));
+            try { s.connect(new InetSocketAddress(route.remote(),port),timeoutMs); }
+            catch (SocketTimeoutException error) {
+                if (profile.qianjiang() && port == 10930) throw new WakeConnectTimeout(error);
+                throw error;
+            }
+            s.setSoTimeout(timeoutMs);return s;
         } catch(IOException | RuntimeException error) {
             resources.remove(s);try{s.close();}catch(IOException ignored){}throw error;
         }

@@ -21,6 +21,8 @@ public final class MirrorSession {
         default void startupStage(String stage) {}
         /** First non-empty frame fully written and flushed to the instrument socket. */
         default void firstFrameSent() {}
+        /** First four wake probes all timed out while connecting. No connection state is changed. */
+        default void probeConnectTimeouts(java.util.function.BooleanSupplier stillWaiting) {}
 
         /** 步骤与结果分开写，界面显示成「步骤：结果」。 */
         default void step(String step, String result) { log("▸ " + step + "：" + result); }

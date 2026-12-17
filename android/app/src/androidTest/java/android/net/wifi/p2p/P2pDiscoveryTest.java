@@ -12,6 +12,87 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class P2pDiscoveryTest {
+    @Test public void inspectionTimeoutIsUnknownAndLateCallbacksCannotPublishTwice() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.infos = new ArrayList<>(); manager.groups = new ArrayList<>();
+        P2pController controller = controller(manager, true);
+        set(controller, "main", new Handler(Looper.getMainLooper()));
+        P2pController.Route route = cachedRoute(controller);
+        List<String> results = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.CountDownLatch delivered = new java.util.concurrent.CountDownLatch(1);
+        inspect(controller, route, () -> true, text -> { results.add(text); delivered.countDown(); });
+        assertTrue(delivered.await(3, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(1, results.size());
+        assertTrue(results.get(0).contains("group存在=未知"));
+        assertTrue(results.get(0).contains("info回调elapsed=未返回"));
+        manager.groups.get(0).onGroupInfoAvailable(null);
+        manager.infos.get(0).onConnectionInfoAvailable(new WifiP2pInfo());
+        assertEquals(1, results.size());
+        assertSame(route, get(controller, "route"));
+        assertEquals(0, manager.mutations);
+    }
+
+    @Test public void stoppedOutputNewRouteAndNewGenerationDropOldInspection() throws Exception {
+        for (int scenario = 0; scenario < 3; scenario++) {
+            RecordingManager manager = allocate(RecordingManager.class);
+            manager.infos = new ArrayList<>(); manager.groups = new ArrayList<>();
+            P2pController controller = controller(manager, true);
+            set(controller, "main", new Handler(Looper.getMainLooper()));
+            P2pController.Route route = cachedRoute(controller);
+            java.util.concurrent.atomic.AtomicBoolean active = new java.util.concurrent.atomic.AtomicBoolean(true);
+            List<String> results = new ArrayList<>();
+            inspect(controller, route, active::get, results::add);
+            if (scenario == 0) active.set(false);
+            if (scenario == 1) cachedRoute(controller);
+            if (scenario == 2) set(controller, "generation", 1);
+            manager.groups.get(0).onGroupInfoAvailable(null);
+            manager.infos.get(0).onConnectionInfoAvailable(new WifiP2pInfo());
+            assertEquals(0, results.size());
+            assertEquals(0, manager.mutations);
+        }
+    }
+
+    private static P2pController.Route cachedRoute(P2pController controller) throws Exception {
+        java.net.Inet4Address ip = (java.net.Inet4Address)java.net.InetAddress.getByName("127.0.0.1");
+        P2pController.Route route = new P2pController.Route((Target)get(controller, "target"), "lo", ip, ip, null);
+        set(controller, "route", route);
+        return route;
+    }
+
+    @Test public void routeInspectionIsReadOnlyAndDistinguishesNullGroupFromNoCallback() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.infos = new ArrayList<>();
+        manager.groups = new ArrayList<>();
+        P2pController controller = controller(manager, true);
+        set(controller, "main", new Handler(Looper.getMainLooper()));
+        java.net.Inet4Address ip = (java.net.Inet4Address)java.net.InetAddress.getByName("127.0.0.1");
+        P2pController.Route route = new P2pController.Route((Target)get(controller, "target"), "lo", ip, ip, null);
+        set(controller, "route", route);
+        List<String> results = new ArrayList<>();
+        inspect(controller, route, () -> true, results::add);
+        WifiP2pInfo info = new WifiP2pInfo();
+        info.groupFormed = true; info.groupOwnerAddress = ip;
+        manager.infos.get(0).onConnectionInfoAvailable(info);
+        assertEquals(0, results.size());
+        manager.groups.get(0).onGroupInfoAvailable(null);
+        assertEquals(1, results.size());
+        assertTrue(results.get(0), results.get(0).contains("group存在=false"));
+        assertTrue(results.get(0), results.get(0).contains("Network=无（允许本地地址绑定）"));
+        assertSame(route, get(controller, "route"));
+        assertTrue((Boolean)get(controller, "connecting"));
+        assertEquals(0, get(controller, "generation"));
+        assertEquals(0, manager.mutations);
+    }
+
+    private static void inspect(P2pController controller, P2pController.Route route,
+            java.util.function.BooleanSupplier active, java.util.function.Consumer<String> result) throws Exception {
+        Method method = Arrays.stream(P2pController.class.getDeclaredMethods())
+                .filter(candidate -> candidate.getName().equals("inspectRoute")).findFirst().orElse(null);
+        assertNotNull("missing read-only route inspection entry point", method);
+        method.setAccessible(true);
+        method.invoke(controller, route, active, result);
+    }
+
     @Test public void peerEventAdvancesCurrentSearchOnlyOnce() throws Exception {
         RecordingManager manager = allocate(RecordingManager.class);
         manager.queries = new ArrayList<>();
@@ -153,6 +234,13 @@ public class P2pDiscoveryTest {
         @Override public Collection<WifiP2pDevice> getDeviceList() { return peers; }
     }
     static class RecordingManager extends WifiP2pManager {
+        List<ConnectionInfoListener> infos;
+        List<GroupInfoListener> groups;
+        int mutations;
+        @Override public void requestConnectionInfo(Channel channel, ConnectionInfoListener listener) { infos.add(listener); }
+        @Override public void requestGroupInfo(Channel channel, GroupInfoListener listener) { groups.add(listener); }
+        @Override public void cancelConnect(Channel channel, ActionListener listener) { mutations++; }
+        @Override public void removeGroup(Channel channel, ActionListener listener) { mutations++; }
         List<PeerListListener> queries;
         List<ActionListener> discoveries;
         int connects;
