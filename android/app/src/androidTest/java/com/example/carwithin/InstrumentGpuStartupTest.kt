@@ -17,6 +17,50 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InstrumentGpuStartupTest {
+    @Test fun finishingSourceKeepsSurfaceReleaseBehindDecoderCleanup() = withSession(true) { service, source, output ->
+        val texture = android.graphics.SurfaceTexture(false)
+        val surface = android.view.Surface(texture)
+        val finishDone = CountDownLatch(1)
+        val detachEntered = CountDownLatch(1)
+        val detachDone = CountDownLatch(1)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        val detach = Thread {
+            detachEntered.countDown()
+            try { output.gpuBridge.detach(surface) } catch (error: Throwable) { failure.set(error) }
+            finally { detachDone.countDown() }
+        }
+        try {
+            output.gpuBridge.attach(surface)
+            val oldDecoder = field(source, "instrumentDecoder") as H264Decoder
+            assertSame(surface, oldDecoder.outputSurface)
+            val releasedBeforeCleanup = synchronized(source) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    try {
+                        service.javaClass.getDeclaredMethod("finishSource", source.javaClass, String::class.java)
+                            .apply { isAccessible = true }.invoke(service, source, "controlled source shutdown")
+                    } catch (error: Throwable) { failure.set(error) }
+                    finally { finishDone.countDown() }
+                }
+                val until = SystemClock.elapsedRealtime() + 3000
+                while (field(service, "output") != null && SystemClock.elapsedRealtime() < until) Thread.sleep(5)
+                assertNull("source finish did not enter output teardown", field(service, "output"))
+                detach.start()
+                assertTrue(detachEntered.await(1, TimeUnit.SECONDS))
+                detachDone.await(250, TimeUnit.MILLISECONDS)
+            }
+            assertTrue(finishDone.await(3, TimeUnit.SECONDS))
+            assertTrue(detachDone.await(3, TimeUnit.SECONDS))
+            assertNull(failure.get())
+            assertFalse("Surface detach returned while the old decoder was still protected by the session monitor", releasedBeforeCleanup)
+            assertNull(field(source, "instrumentDecoder"))
+        } finally {
+            finishDone.await(3, TimeUnit.SECONDS)
+            if (detach.isAlive) detach.join(3000)
+            surface.release()
+            texture.release()
+        }
+    }
+
     @Test fun stoppedGpuDetachReleasesOldDecoderBeforeSurfaceIsFreed() = withSession(true) { service, source, output ->
         val texture = android.graphics.SurfaceTexture(false)
         val surface = android.view.Surface(texture)
@@ -47,12 +91,15 @@ class InstrumentGpuStartupTest {
         try {
             output.gpuBridge.attach(surface)
             outputListener(output).decodePath(true)
-            old.javaClass.getDeclaredMethod("close").invoke(old)
-            val current = old.javaClass.declaredConstructors.single { it.parameterCount == 8 }.apply { isAccessible = true }
-                .newInstance(service, 20, 64, 64, false, null, false, 20)
-            next = current
-            set(service, "source", current)
-            current.javaClass.getDeclaredMethod("enableInstrument", Boolean::class.javaPrimitiveType).invoke(current, true)
+            lateinit var current: Any
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                old.javaClass.getDeclaredMethod("close").invoke(old)
+                current = old.javaClass.declaredConstructors.single { it.parameterCount == 8 }.apply { isAccessible = true }
+                    .newInstance(service, 20, 64, 64, false, null, false, 20)
+                next = current
+                set(service, "source", current)
+                current.javaClass.getDeclaredMethod("enableInstrument", Boolean::class.javaPrimitiveType).invoke(current, true)
+            }
             val decoder = field(current, "instrumentDecoder") as H264Decoder
             assertSame(surface, decoder.outputSurface)
             feed(current, encodedKeyFrame())
@@ -60,8 +107,10 @@ class InstrumentGpuStartupTest {
             output.gpuBridge.detach(surface)
             assertNull((field(current, "instrumentDecoder") as H264Decoder).outputSurface)
         } finally {
-            next?.let { it.javaClass.getDeclaredMethod("close").invoke(it) }
-            set(service, "source", old)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                next?.let { it.javaClass.getDeclaredMethod("close").invoke(it) }
+                set(service, "source", old)
+            }
             output.gpuBridge.detach(surface)
             surface.release(); texture.release()
         }

@@ -1004,7 +1004,7 @@ class ProjectionService : Service() {
         if (source !== session) return
         endInstrumentStartup(message)
         cancelQjRecovery()
-        source = null
+        // Surface detach must still find this session until its decoder has been released.
         stopBrowser()
         autoOutput = false
         endVehicleNavigation()
@@ -1013,6 +1013,7 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(output = "投屏已停止") }
         }
         session.close()
+        source = null
         mutableState.update { it.copy(carLifeRunning = false, pictureReady = false, fullAmapPending = false, source = message) }
         record(message)
         releaseForegroundIfIdle()
@@ -1551,8 +1552,8 @@ class ProjectionService : Service() {
         output?.stop()
         output = null
         val session = source
-        source = null
         session?.close()
+        source = null
         vehicleBle.close()
         p2p.close()
         receiver.shutdownNow()
