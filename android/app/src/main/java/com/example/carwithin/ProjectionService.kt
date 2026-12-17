@@ -1069,8 +1069,10 @@ class ProjectionService : Service() {
                 main.post { if (output === session) startupStage(stage, startupId) }
             },
             onFirstFrameSent = {
+                val completedAt = SystemClock.elapsedRealtime()
                 main.post {
                     if (output === session && startupId != null && instrumentStartup.progress?.id == startupId) {
+                        record("仪表首帧flush事件elapsed=${completedAt}ms，通知延迟=${SystemClock.elapsedRealtime() - completedAt}ms")
                         startupStage("首个非空画面已写入并 flush 完成", startupId)
                         instrumentStartup.firstFrame(startupId)
                         mutableState.update { it.copy(instrumentStartup = instrumentStartup.progress) }
@@ -1199,8 +1201,7 @@ class ProjectionService : Service() {
         if (source != null || output != null) record(LogLevel.INFO,
             "应用界面${if (visible) "进入前台" else "进入后台"}，elapsed=${SystemClock.elapsedRealtime()}ms")
     }
-    @Volatile private var runtimeWindow = "运行时数据待采样"
-    @Volatile private var runtimeSampleAt = 0L
+    @Volatile private var runtimeWindow: RuntimeDiagnostics.Window? = null
     private val diagnosticsTick = object : Runnable {
         override fun run() {
             if (source == null && output == null) {
@@ -1218,10 +1219,10 @@ class ProjectionService : Service() {
             val runtime = PowerDiagnostics.runtimeSample(this@ProjectionService)
             runtimeDiagnostics.sample(runtime)?.let { record(LogLevel.INFO, it) }
             if (++tickCount % 2 == 0L) {
-                runtimeWindow = runtimeDiagnostics.window(runtime)
-                runtimeSampleAt = real
+                val window = RuntimeDiagnostics.Window(runtime, runtimeDiagnostics.window(runtime))
+                runtimeWindow = window
                 record("运行状态（每 10 秒）：${sessionDiagnostics()}，${PowerDiagnostics.processSnapshot(this@ProjectionService)}" +
-                    "；$runtimeWindow" +
+                    "；${window.text}" +
                     "，主线程最大延迟 ${mainLag.drain()}" + (source?.let { "；" + it.drainTimings() } ?: ""))
             }
             main.postDelayed(this, DIAG_TICK_MS)
@@ -1253,13 +1254,23 @@ class ProjectionService : Service() {
         val thread = Thread({
             var real = SystemClock.elapsedRealtime()
             var up = SystemClock.uptimeMillis()
+            var lastExtraSampleAt = 0L
             while (watchdog === Thread.currentThread()) {
                 try { Thread.sleep(WATCHDOG_MS) } catch (_: InterruptedException) { break }
                 val nowReal = SystemClock.elapsedRealtime()
                 val nowUp = SystemClock.uptimeMillis()
                 PowerDiagnostics.describeStall(nowReal - real, nowUp - up, WATCHDOG_MS)?.let { stall ->
                     val mainAge = nowReal - mainBeatAt
-                    record(LogLevel.WARN, "看门狗：$stall；主线程上次心跳 $mainAge ms 前 · ${PowerDiagnostics.snapshot(this)}；最近运行时窗口距今${nowReal-runtimeSampleAt}ms，$runtimeWindow")
+                    val window = runtimeWindow
+                    val extra = if (nowReal - lastExtraSampleAt >= 10000) {
+                        lastExtraSampleAt = nowReal
+                        PowerDiagnostics.runtimeSample(this)
+                    } else null
+                    if (watchdog !== Thread.currentThread()) return@Thread
+                    record(LogLevel.WARN, "看门狗：$stall；恢复采样elapsed=${nowReal}ms；主线程上次心跳 $mainAge ms 前 · ${PowerDiagnostics.snapshot(this)}；" +
+                        (window?.describe(nowReal) ?: "运行时窗口待采样") +
+                        (extra?.let { "；晚醒独立快照（未推进常规窗口）" + RuntimeDiagnostics.describeDelta(window?.sample, it) } ?: "；独立快照10秒限频") +
+                        (source?.let { "；" + it.boundaryDiagnostics() } ?: ""))
                 }
                 val mainAge = nowReal - mainBeatAt
                 if (mainBeatAt > 0 && mainAge >= 2000 && mainAge < 2000 + WATCHDOG_MS) {
@@ -1283,9 +1294,9 @@ class ProjectionService : Service() {
         if (diagnosticsTicking) return
         diagnosticsTicking = true
         runtimeDiagnostics = RuntimeDiagnostics()
-        runtimeWindow = "运行时数据待采样"
-        runtimeSampleAt = SystemClock.elapsedRealtime()
-        runtimeDiagnostics.sample(PowerDiagnostics.runtimeSample(this))?.let { record(LogLevel.INFO, it) }
+        val initial = PowerDiagnostics.runtimeSample(this)
+        runtimeWindow = RuntimeDiagnostics.Window(initial, "运行时数据待采样")
+        runtimeDiagnostics.sample(initial)?.let { record(LogLevel.INFO, it) }
         mainBeatDue = 0L
         mainBeatAt = SystemClock.elapsedRealtime()
         main.post(mainBeat)
@@ -1608,6 +1619,14 @@ class ProjectionService : Service() {
         private val requestedCanvas = requestedWidth to requestedHeight
         /** CarLife inter-frame arrival gaps (diagnostics window drained by the 10 s status line). */
         private val arrivalGap = LatencyStats()
+        private val sessionLockWait = LatencyStats()
+        private val sessionLockHeld = LatencyStats()
+        private val instrumentFeedTime = LatencyStats()
+        @Volatile private var callbackEnteredAt = 0L
+        @Volatile private var sessionLockAcquiredAt = 0L
+        @Volatile private var sessionLockReleasedAt = 0L
+        @Volatile private var instrumentFeedStartedAt = 0L
+        @Volatile private var instrumentFeedCompletedAt = 0L
         @Volatile private var received = 0L
         @Volatile private var lastFrameAt = 0L
         @Volatile private var receiveFps = 0.0
@@ -1668,49 +1687,59 @@ class ProjectionService : Service() {
             onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面")
         }
 
-        @Synchronized
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) {
-            if (closed) return
-            val (width, height) = canvas
-            try {
-                val bytes = Avc.annexB(data)
-                lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
-                val arrived = SystemClock.elapsedRealtime()
-                val gap = if (lastFrameAt > 0) arrived - lastFrameAt else 0
-                if (gap >= 1000) {
-                    val total = received
-                    dispatch { record(LogLevel.WARN, "CarLife 画面中断 $gap ms 后恢复（此前已收 $total 帧）· ${PowerDiagnostics.snapshot(this@ProjectionService)}") }
-                }
-                if (lastFrameAt > 0) arrivalGap.add(gap)
-                if (received < 3) {
-                    // 诊断：记录 CarLife 帧头时间戳与本机时钟，判断宿主用哪个时钟（可用来测宿主侧延迟）。
-                    val n = received + 1
-                    val wall = System.currentTimeMillis()
-                    val up = SystemClock.uptimeMillis()
-                    dispatch { record("CarLife 帧时间戳：第${n}帧 帧头=$timestampSec，本机 wall=$wall，uptime=$up，elapsed=$arrived，${bytes.size} 字节") }
-                }
-                lastFrameAt = arrived
-                received++
-                val key = Avc.hasNal(bytes, 5)
-                sps = Avc.parameterSet(bytes, 7) ?: sps
-                pps = Avc.parameterSet(bytes, 8) ?: pps
-                if (key && sps != null && pps != null && !hasPicture) {
-                    hasPicture = true
-                    dispatch {
-                        mutableState.update { it.copy(pictureReady = true) }
-                        record("CarLife 已接收首个完整关键帧")
-                        startupStage("CarLife 首个完整关键帧已收到")
+            val entered = SystemClock.elapsedRealtime()
+            callbackEnteredAt = entered
+            synchronized(this) {
+                val acquired = SystemClock.elapsedRealtime()
+                sessionLockAcquiredAt = acquired
+                sessionLockWait.add(acquired - entered)
+                if (closed) return
+                val (width, height) = canvas
+                try {
+                    val bytes = Avc.annexB(data)
+                    lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
+                    val arrived = SystemClock.elapsedRealtime()
+                    val gap = if (lastFrameAt > 0) arrived - lastFrameAt else 0
+                    if (gap >= 1000) {
+                        val total = received
+                        dispatch { record(LogLevel.WARN, "CarLife 画面中断 $gap ms 后恢复（此前已收 $total 帧）· ${PowerDiagnostics.snapshot(this@ProjectionService)}") }
                     }
+                    if (lastFrameAt > 0) arrivalGap.add(gap)
+                    if (received < 3) {
+                        // 诊断：记录 CarLife 帧头时间戳与本机时钟，判断宿主用哪个时钟（可用来测宿主侧延迟）。
+                        val n = received + 1
+                        val wall = System.currentTimeMillis()
+                        val up = SystemClock.uptimeMillis()
+                        dispatch { record("CarLife 帧时间戳：第${n}帧 帧头=$timestampSec，本机 wall=$wall，uptime=$up，elapsed=$arrived，${bytes.size} 字节") }
+                    }
+                    lastFrameAt = arrived
+                    received++
+                    val key = Avc.hasNal(bytes, 5)
+                    sps = Avc.parameterSet(bytes, 7) ?: sps
+                    pps = Avc.parameterSet(bytes, 8) ?: pps
+                    if (key && sps != null && pps != null && !hasPicture) {
+                        hasPicture = true
+                        dispatch {
+                            mutableState.update { it.copy(pictureReady = true) }
+                            record("CarLife 已接收首个完整关键帧，事件elapsed=${arrived}ms，通知延迟=${SystemClock.elapsedRealtime() - arrived}ms")
+                            startupStage("CarLife 首个完整关键帧已收到")
+                        }
+                    }
+                    browserAvc?.offer(bytes, key, sps, pps, width, height, lastPts)
+                    surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)?.let { error ->
+                        // 停用后 feed 直接返回 null，这条日志每个预览 Surface 最多 3 条。
+                        dispatch { record(LogLevel.WARN, "手机预览解码失败，仪表投屏继续 · $error") }
+                    }
+                    feedInstrument(bytes, key, width, height)
+                    report(width, height)
+                } catch (error: Exception) {
+                    dispatch { finishSource(this, "CarLife 视频格式异常 · " + error.message) }
+                } finally {
+                    val released = SystemClock.elapsedRealtime()
+                    sessionLockReleasedAt = released
+                    sessionLockHeld.add(released - acquired)
                 }
-                browserAvc?.offer(bytes, key, sps, pps, width, height, lastPts)
-                surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)?.let { error ->
-                    // 停用后 feed 直接返回 null，这条日志每个预览 Surface 最多 3 条。
-                    dispatch { record(LogLevel.WARN, "手机预览解码失败，仪表投屏继续 · $error") }
-                }
-                feedInstrument(bytes, key, width, height)
-                report(width, height)
-            } catch (error: Exception) {
-                dispatch { finishSource(this, "CarLife 视频格式异常 · " + error.message) }
             }
         }
 
@@ -1883,9 +1912,12 @@ class ProjectionService : Service() {
                 instrumentWaitingForKey = false
                 decoderEvent("首个完整IDR到达（尚未确认入队）", SystemClock.elapsedRealtime())
             }
-            val feedStarted = if (instrumentFirstQueued) 0L else SystemClock.elapsedRealtime()
+            val feedStarted = SystemClock.elapsedRealtime()
             val queuedBefore = decoder.queuedFrames
+            instrumentFeedStartedAt = feedStarted
             decoder.feed(frame, 0, frame.size, lastPts, width, height)
+            instrumentFeedCompletedAt = SystemClock.elapsedRealtime()
+            instrumentFeedTime.add(instrumentFeedCompletedAt - feedStarted)
             if (!instrumentFirstQueued && decoder.queuedFrames > queuedBefore) {
                 instrumentFirstQueued = true
                 decoderEvent("首次入队已确认，feed区间起点=${feedStarted}ms", SystemClock.elapsedRealtime())
@@ -1942,6 +1974,7 @@ class ProjectionService : Service() {
                 "；解码器输入队列恢复 ${decoder.inputStarvationRecoveries} 次，跳过增量帧 ${decoder.getSkippedFramesWaitingForKey()} 帧，等待关键帧=${decoder.isWaitingForKeyFrame()}"
             } else ""
             return "CarLife 帧间隔 ${arrivalGap.drain()}，链路=" + (if (link.isClosed) "已关闭" else "在线") +
+                "；${boundaryDiagnostics()}，会话锁等待 ${sessionLockWait.drain()}，持锁 ${sessionLockHeld.drain()}，仪表feed ${instrumentFeedTime.drain()}；${link.drainVideoTimings()}" +
                 "，累计 ${link.videoFrames} 帧" +
                 (decoder?.let {
                     val out = it.lastOutputAtMs
@@ -1955,6 +1988,12 @@ class ProjectionService : Service() {
         private fun dispatch(block: () -> Unit) {
             main.post { if (source === this) block() }
         }
+
+        fun boundaryDiagnostics(): String =
+            "回调入口elapsed=${callbackEnteredAt}ms，取得会话锁elapsed=${sessionLockAcquiredAt}ms，释放前elapsed=${sessionLockReleasedAt}ms，" +
+                "仪表feed前/后elapsed=${instrumentFeedStartedAt}/${instrumentFeedCompletedAt}ms，" +
+                "codec累计入队=${instrumentDecoder?.queuedFrames}，最后解出elapsed=${instrumentDecoder?.lastOutputAtMs}ms，" +
+                link.videoBoundarySnapshot()
 
         @Synchronized
         fun close() {

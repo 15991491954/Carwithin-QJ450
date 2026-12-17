@@ -38,6 +38,7 @@ internal object PowerDiagnostics {
     }
 
     fun runtimeSample(context: Context): RuntimeDiagnostics.Sample {
+        val started = android.os.SystemClock.elapsedRealtime()
         val power = context.getSystemService(PowerManager::class.java)
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val importance = runCatching {
@@ -45,11 +46,15 @@ internal object PowerDiagnostics {
         }.getOrNull()
         val stats = runCatching { android.os.Debug.getRuntimeStats() }.getOrNull()
         val runtime = Runtime.getRuntime()
-        return RuntimeDiagnostics.Sample(android.os.SystemClock.elapsedRealtime(),
-            runCatching { android.os.Process.getElapsedCpuTime() }.getOrNull(),
+        val cpu = runCatching { android.os.Process.getElapsedCpuTime() }.getOrNull()
+        val heap = runtime.totalMemory() - runtime.freeMemory()
+        val state = "亮屏=${power?.isInteractive ?: "不可用"}，锁屏=${keyguard?.isKeyguardLocked ?: "不可用"}，进程重要性=${importance ?: "不可用"}"
+        return RuntimeDiagnostics.Sample(android.os.SystemClock.elapsedRealtime(), cpu,
             stats?.get("art.gc.gc-count")?.toLongOrNull(), stats?.get("art.gc.gc-time")?.toLongOrNull(),
-            runtime.totalMemory() - runtime.freeMemory(),
-            "亮屏=${power?.isInteractive ?: "不可用"}，锁屏=${keyguard?.isKeyguardLocked ?: "不可用"}，进程重要性=${importance ?: "不可用"}")
+            heap, state,
+            stats?.get("art.gc.blocking-gc-count")?.toLongOrNull(),
+            stats?.get("art.gc.blocking-gc-time")?.toLongOrNull(),
+            stats?.get("art.gc.bytes-allocated")?.toLongOrNull(), started)
     }
 
     /** Process importance, standby bucket, thermal status and battery (power-policy context for freezes). */

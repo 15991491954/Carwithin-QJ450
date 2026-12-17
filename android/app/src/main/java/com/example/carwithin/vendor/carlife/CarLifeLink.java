@@ -184,6 +184,20 @@ public final class CarLifeLink {
     private volatile int generation;
     private final AtomicLong videoBytes = new AtomicLong();
     private final AtomicLong videoFrames = new AtomicLong();
+    private volatile long videoReadStartedAt, videoReadCompletedAt, videoCallbackStartedAt, videoCallbackCompletedAt;
+    private final com.example.carwithin.LatencyStats videoReadTime = new com.example.carwithin.LatencyStats();
+    private final com.example.carwithin.LatencyStats videoCallbackTime = new com.example.carwithin.LatencyStats();
+    private final com.example.carwithin.LatencyStats videoNextReadDelay = new com.example.carwithin.LatencyStats();
+
+    public String videoBoundarySnapshot() {
+        return "原始视频读前/后elapsed=" + videoReadStartedAt + "/" + videoReadCompletedAt +
+            "ms，回调前/后elapsed=" + videoCallbackStartedAt + "/" + videoCallbackCompletedAt + "ms";
+    }
+
+    public String drainVideoTimings() {
+        return videoBoundarySnapshot() + "，完整视频读取（含等数据/调度）" + videoReadTime.drain() +
+            "，视频回调" + videoCallbackTime.drain() + "，读后至下次读前" + videoNextReadDelay.drain();
+    }
 
     public CarLifeLink(Callback callback, int width, int height, int fps) {
         this.callback = callback;
@@ -464,7 +478,16 @@ public final class CarLifeLink {
         String why = "手机端关闭了" + ch + "通道";
         try (InputStream in = socket.getInputStream()) {
             while (running && !closed && attemptGeneration == generation) {
+                if (ch == Channel.VIDEO) {
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (videoReadCompletedAt > 0) videoNextReadDelay.add(now - videoReadCompletedAt);
+                    videoReadStartedAt = now;
+                }
                 Frame f = readFrame(in, ch);
+                if (ch == Channel.VIDEO) {
+                    videoReadCompletedAt = android.os.SystemClock.elapsedRealtime();
+                    videoReadTime.add(videoReadCompletedAt - videoReadStartedAt);
+                }
                 if (f == null) {
                     break;
                 }
@@ -521,7 +544,13 @@ public final class CarLifeLink {
                     d("视频帧 #" + n + " 字节=" + body.length + " 累计=" + total
                             + " 加密=" + encryptionOn);
                 }
-                callback.onVideoFrame(body, f.timestamp);
+                videoCallbackStartedAt = android.os.SystemClock.elapsedRealtime();
+                try {
+                    callback.onVideoFrame(body, f.timestamp);
+                } finally {
+                    videoCallbackCompletedAt = android.os.SystemClock.elapsedRealtime();
+                    videoCallbackTime.add(videoCallbackCompletedAt - videoCallbackStartedAt);
+                }
                 break;
             }
             case MEDIA:

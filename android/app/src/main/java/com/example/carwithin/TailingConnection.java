@@ -51,10 +51,14 @@ final class TailingConnection implements AutoCloseable {
     private int idleReplies;
     /** Pull-side diagnostics windows (drained every 5 s by MirrorSession). */
     private final LatencyStats pullInterval=new LatencyStats(),queueWait=new LatencyStats(),frameWrite=new LatencyStats(),endToPhone=new LatencyStats();
+    private final LatencyStats pullReadTime=new LatencyStats(),pullProcessTime=new LatencyStats();
+    private volatile long pullReadStartedAt,pullReadCompletedAt,pullFlushCompletedAt;
     /** One 5 s window: 0x72 interval, queue wait, socket write time and CarLife arrival → handed to the instrument socket. */
     String pullDiagnostics(){
         return "仪表拉帧间隔 "+pullInterval.drain()+"；队列等待 "+queueWait.drain()+"；套接字写入 "+frameWrite.drain()
-            +"；CarLife到达→本机套接字 flush 完成（手机端）"+endToPhone.drain();
+            +"；CarLife到达→本机套接字 flush 完成（手机端）"+endToPhone.drain()
+            +"；10920读前/读后/flush elapsed="+pullReadStartedAt+"/"+pullReadCompletedAt+"/"+pullFlushCompletedAt+"ms"
+            +"，完整请求读取（含等数据/调度）"+pullReadTime.drain()+"，请求处理至flush（含调度）"+pullProcessTime.drain();
     }
     /** elapsedRealtime of the last 0x72 pull request (diagnostics). */
     private volatile long lastPullAt;
@@ -424,13 +428,16 @@ final class TailingConnection implements AutoCloseable {
             OutputStream out=s.getOutputStream();
             long lastRequestAt=0;
             while(!closed && !s.isClosed()) {
+                pullReadStartedAt=android.os.SystemClock.elapsedRealtime();
                 TailingProtocol.Auxiliary request=TailingProtocol.readAuxiliary(in);
+                pullReadCompletedAt=android.os.SystemClock.elapsedRealtime();
+                pullReadTime.add(pullReadCompletedAt-pullReadStartedAt);
                 requests++;
                 long requestAt=android.os.SystemClock.elapsedRealtime();
                 lastPullAt=requestAt;
                 // 诊断：仪表正常约 30 次/秒拉帧；超过 1 秒没拉说明仪表或手机一侧停顿（锁屏/休眠排查）。
                 if(lastRequestAt>0 && requestAt-lastRequestAt>=1000)
-                    listener.warn("EasyConn 拉帧间隔", "仪表 "+(requestAt-lastRequestAt)+" ms 未拉帧（第"+requests+"次请求）；"+frameMailbox.summary());
+                    listener.warn("EasyConn 拉帧处理间隔", (requestAt-lastRequestAt)+" ms 后处理下一请求（第"+requests+"次）；读前/后elapsed="+pullReadStartedAt+"/"+pullReadCompletedAt+"ms；"+frameMailbox.summary());
                 if(lastRequestAt>0) pullInterval.add(requestAt-lastRequestAt);
                 lastRequestAt=requestAt;
                 if(request.command()!=114) {
@@ -455,6 +462,8 @@ final class TailingConnection implements AutoCloseable {
                     out.write(frame);
                 }
                 out.flush();
+                pullFlushCompletedAt=android.os.SystemClock.elapsedRealtime();
+                pullProcessTime.add(pullFlushCompletedAt-pullReadCompletedAt);
                 if (frame != null) {
                     lastFrameSentAt=android.os.SystemClock.elapsedRealtime();
                     avcLogs++;
@@ -467,8 +476,8 @@ final class TailingConnection implements AutoCloseable {
                 if(frame!=null) {
                     long writeMs=(System.nanoTime()-writeStarted)/1_000_000;
                     frameWrite.add(writeMs);
-                    // 写入阻塞说明 P2P 链路拥塞或仪表接收慢（不是手机处理慢）。
-                    if(writeMs>=200) listener.warn("EasyConn 帧写入缓慢", writeMs+" ms，"+frame.length+" 字节（第"+avcLogs+"帧）");
+                    // Wall time also includes time when this thread was not scheduled.
+                    if(writeMs>=200) listener.warn("EasyConn 帧写入缓慢", writeMs+" ms（含线程调度），"+frame.length+" 字节（第"+avcLogs+"帧），flush elapsed="+pullFlushCompletedAt+"ms");
                 }
             }
         } catch(Exception e) {

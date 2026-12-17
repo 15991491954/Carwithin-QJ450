@@ -6,6 +6,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PowerDiagnosticsTest {
+    @Test fun watchdogDeltaDoesNotAdvanceRegularBaseline() {
+        val tracker = RuntimeDiagnostics()
+        val start = RuntimeDiagnostics.Sample(1000, 100, 1, 5, 1000, "前台", 2, 4, 1024, 990)
+        tracker.sample(start)
+        val extra = start.copy(at = 4000, blockingGcCount = 3, blockingGcMs = 10, allocatedBytes = 3072, readStartedAt = 3990)
+        val independent = RuntimeDiagnostics.describeDelta(start, extra)
+        assertTrue(independent, independent.contains("阻塞GC增量=1次/6ms"))
+        assertTrue(independent, independent.contains("分配增量=2KiB"))
+        val window = tracker.window(extra.copy(at = 11000, blockingGcCount = 5, blockingGcMs = 14))
+        assertTrue(window, window.contains("窗口elapsed=1000..11000ms"))
+        assertTrue(window, window.contains("阻塞GC增量=3次/10ms"))
+        val publication = RuntimeDiagnostics.Window(extra, independent)
+        assertTrue(publication.describe(5000).contains("距今=1000ms"))
+        assertEquals(extra, publication.sample)
+    }
+
+    @Test fun resetAndMissingExtendedCountersStayUnknown() {
+        val start = RuntimeDiagnostics.Sample(1000, null, 1, 1, null, "前台", 5, 10, 4096)
+        val reset = RuntimeDiagnostics.describeDelta(start, start.copy(at = 2000, blockingGcCount = 1, allocatedBytes = 2048))
+        assertTrue(reset, reset.contains("阻塞GC增量=不可用"))
+        assertTrue(reset, reset.contains("分配增量=不可用"))
+        val missing = RuntimeDiagnostics.describeDelta(start, start.copy(at = 3000, blockingGcMs = null, allocatedBytes = null))
+        assertTrue(missing, missing.contains("阻塞GC增量=不可用"))
+        assertTrue(missing, missing.contains("分配增量=不可用"))
+    }
+
+    @Test fun unavailableBlockingGcAndAllocationAreExplicit() {
+        val tracker = RuntimeDiagnostics()
+        tracker.sample(RuntimeDiagnostics.Sample(1000, 10, 1, 1, 1024, "前台"))
+        val window = tracker.window(RuntimeDiagnostics.Sample(11000, 20, 2, 3, 2048, "前台"))
+        assertTrue(window, window.contains("阻塞GC增量=不可用"))
+        assertTrue(window, window.contains("分配增量=不可用"))
+        assertTrue(window, window.contains("窗口elapsed=1000..11000ms"))
+    }
+
     @Test fun lateWakeDoesNotAssertAProcessFreeze() {
         val message = PowerDiagnostics.describeStall(3500, 3500, 500)!!
         assertTrue(message, message.contains("线程晚醒"))
