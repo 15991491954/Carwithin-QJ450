@@ -15,6 +15,56 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InstrumentDecoderCallbackTest {
+    @Test fun surfaceRebindInterruptsOldDecoderStarvation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val connected = CountDownLatch(1)
+        var service: ProjectionService? = null
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                service = (binder as ProjectionService.LocalBinder).service
+                connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        assertTrue(context.bindService(Intent(context, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE))
+        var session: Any? = null
+        val texture = android.graphics.SurfaceTexture(0)
+        val surface = android.view.Surface(texture)
+        try {
+            assertTrue(connected.await(5, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                val active = checkNotNull(service)
+                val type = Class.forName("com.example.carwithin.ProjectionService\$CarLifeSession")
+                val current = type.declaredConstructors.single { it.parameterCount == 8 }.apply { isAccessible = true }
+                    .newInstance(active, 20, 1920, 848, false, null, false, 20)
+                session = current
+                set(active, "source", current)
+                type.getDeclaredMethod("enableInstrument", Boolean::class.javaPrimitiveType).invoke(current, true)
+                val old = field(current, "instrumentDecoder")
+                (current as H264Decoder.Listener).onInputStarved(1)
+                @Suppress("UNCHECKED_CAST")
+                val bridge = field(active, "gpuBridge") as GpuDecodeBridge<android.view.Surface>
+                bridge.attach(surface)
+                assertNotSame(old, field(current, "instrumentDecoder"))
+                val recovery = field(current, "keyFrameRecovery") as KeyFrameRecovery
+                assertNull("new decoder IDR was attributed to old starvation", recovery.onKeyFrame(android.os.SystemClock.elapsedRealtime()))
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("missing interrupted wait diagnostic", DiagnosticLog.snapshot().any {
+                it.contains("饥饿等待中止") && it.contains("重绑") && it.contains("decoder=")
+            })
+        } finally {
+            instrumentation.runOnMainSync {
+                session?.let { it.javaClass.getDeclaredMethod("close").invoke(it) }
+                service?.let { set(it, "source", null) }
+                context.unbindService(connection)
+            }
+            surface.release()
+            texture.release()
+        }
+    }
+
     @Test fun replacedDecoderFailureCannotStopCurrentOutput() = checkFailure(true)
     @Test fun currentDecoderFailureStillStopsOutput() = checkFailure(false)
 

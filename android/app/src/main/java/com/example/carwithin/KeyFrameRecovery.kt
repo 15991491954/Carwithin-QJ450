@@ -28,4 +28,7 @@ internal class KeyFrameRecovery {
         waiting = false
         requests = 0
     }
+
+    /** 结束旧 decoder 的等待，交由调用方记录中止原因。 */
+    fun interrupt(nowMs: Long): Recovered? = onKeyFrame(nowMs)
 }

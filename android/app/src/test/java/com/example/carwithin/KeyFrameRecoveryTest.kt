@@ -5,6 +5,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class KeyFrameRecoveryTest {
+    @Test fun interruptionRetainsElapsedAndNextWaitStartsFresh() {
+        val recovery = KeyFrameRecovery()
+        recovery.onStarved(100)
+        assertEquals(KeyFrameRecovery.Recovered(200, 0), recovery.interrupt(300))
+        assertNull(recovery.onKeyFrame(400))
+        assertNull(recovery.interrupt(500))
+        recovery.onStarved(600)
+        assertEquals(KeyFrameRecovery.Recovered(50, 0), recovery.onKeyFrame(650))
+    }
+
     @Test
     fun keyFrameWithoutStarvationIsNotRecorded() {
         assertNull(KeyFrameRecovery().onKeyFrame(1_000))

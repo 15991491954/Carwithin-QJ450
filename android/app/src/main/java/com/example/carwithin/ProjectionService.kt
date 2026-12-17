@@ -1300,7 +1300,7 @@ class ProjectionService : Service() {
         previewSurface = surface
         source?.let { session ->
             session.attach(surface)
-            receiver.execute { session.requestFrame() }
+            receiver.execute { session.requestFrame("手机预览Surface连接") }
         }
     }
 
@@ -1755,15 +1755,56 @@ class ProjectionService : Service() {
         override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
         // 解码器 pts 就是 CarLife 帧到达时刻（elapsedRealtime µs），传给预览用于测延迟。
         override fun onBitmap(bitmap: Bitmap, ptsUs: Long) = preview.update(bitmap, ptsUs * 1000)
-        override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
+        override fun onFrameRendered(totalFrames: Long, luminance: Int) {
+            if (instrumentFirstRendered) return
+            instrumentFirstRendered = true
+            decoderEvent("首次解出（尚未确认仪表显示）", SystemClock.elapsedRealtime())
+        }
 
         private val keyFrameRecovery = KeyFrameRecovery()
+        private var instrumentDecoderGeneration = 0L
+        private var instrumentDecoderStartedAt = 0L
+        private var instrumentFirstQueued = false
+        private var instrumentFirstRendered = false
+        private var instrumentDecoderLabel = "decoder=未启用"
+
+        private fun decoderEvent(message: String, at: Long, retainAfterClose: Boolean = false) {
+            val label = instrumentDecoderLabel
+            val elapsed = at - instrumentDecoderStartedAt
+            main.post {
+                if (source === this || retainAfterClose) record(LogLevel.INFO,
+                    "仪表解码 $message，$label，decoder已用=${elapsed}ms，事件elapsed=${at}ms，通知延迟=${SystemClock.elapsedRealtime() - at}ms")
+            }
+        }
+
+        private fun beginDecoderWait(reason: String) {
+            val decoder = instrumentDecoder ?: return
+            instrumentDecoderStartedAt = SystemClock.elapsedRealtime()
+            instrumentDecoderLabel = "source=${System.identityHashCode(this)}，output=${output?.let { System.identityHashCode(it) }}，" +
+                "decoder=${++instrumentDecoderGeneration}/${System.identityHashCode(decoder)}，转码=" +
+                if (decoder.outputSurface != null) "显卡" else "兼容"
+            instrumentFirstQueued = false
+            instrumentFirstRendered = false
+            decoderEvent("等待首个完整IDR，起因=$reason", instrumentDecoderStartedAt)
+        }
+
+        private fun interruptDecoderWait(reason: String) {
+            val now = SystemClock.elapsedRealtime()
+            keyFrameRecovery.interrupt(now)?.let {
+                decoderEvent("饥饿等待中止，原因=$reason，已等待=${it.waitedMs}ms", now, retainAfterClose = true)
+            }
+            if (instrumentDecoder != null && instrumentWaitingForKey) {
+                decoderEvent("首IDR等待中止，原因=$reason", now, retainAfterClose = true)
+            }
+        }
 
         /** H264Decoder.feed 内部、持会话锁时回调：解码器已重置，之后丢弃非关键帧直到下一个 IDR。 */
         override fun onInputStarved(recoveries: Int) {
-            keyFrameRecovery.onStarved(SystemClock.elapsedRealtime())
-            val mode = if (instrumentDecoder?.outputSurface != null) "显卡" else "兼容"
-            dispatch { record(LogLevel.WARN, "仪表解码器输入饥饿（第 $recoveries 次，转码=$mode），已重置并等待关键帧") }
+            val at = SystemClock.elapsedRealtime()
+            keyFrameRecovery.onStarved(at)
+            instrumentFirstQueued = false
+            instrumentFirstRendered = false
+            decoderEvent("输入饥饿（第 $recoveries 次），已重置并等待关键帧", at)
         }
 
         override fun onDecoderWarning(message: String) {
@@ -1777,20 +1818,25 @@ class ProjectionService : Service() {
             }
         }
 
-        fun requestFrame() {
-            if (!link.isClosed) link.requestKeyframe()
+        fun requestFrame(reason: String = "显式请求") {
+            val at = SystemClock.elapsedRealtime()
+            val sent = !link.isClosed && link.requestKeyframe()
+            if (qj450) dispatch { record(LogLevel.INFO,
+                "CarLife 既有关键帧请求，起因=$reason，已发送=$sent，source=${System.identityHashCode(this)}，" +
+                    "事件elapsed=${at}ms，通知延迟=${SystemClock.elapsedRealtime() - at}ms") }
         }
 
         @Synchronized
         fun enableInstrument(enabled: Boolean) {
             if ((instrumentDecoder != null) == enabled) return
+            interruptDecoderWait(if (enabled) "启用输出" else "停用输出")
             instrumentDecoder?.release()
-            keyFrameRecovery.reset()
             instrumentDecoder = decoderForEnabledOutput(enabled) { newInstrumentDecoder() }
             instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
             instrumentWaitingForKey = enabled
+            if (enabled) beginDecoderWait("启用输出")
             preview.clear()
-            if (enabled) receiver.execute { requestFrame() }
+            if (enabled) receiver.execute { requestFrame("仪表解码启用") }
         }
 
         /** 赛450 显卡转码时解码到编码线程提供的 Surface；否则为原 CPU 位图解码器。 */
@@ -1800,12 +1846,14 @@ class ProjectionService : Service() {
         @Synchronized
         private fun recreateInstrumentDecoder(clearPreview: Boolean) {
             if (closed || instrumentDecoder == null) return
+            interruptDecoderWait("Surface重绑")
             instrumentDecoder?.release()
             instrumentDecoder = newInstrumentDecoder()
             instrumentDecoder?.let { instrumentDecoderRecoveries = it.inputStarvationRecoveries }
             instrumentWaitingForKey = true
+            beginDecoderWait("Surface重绑")
             if (clearPreview) preview.clear()
-            receiver.execute { requestFrame() }
+            receiver.execute { requestFrame("仪表Surface重绑") }
         }
 
         /**
@@ -1824,7 +1872,7 @@ class ProjectionService : Service() {
             val decoder = instrumentDecoder ?: return
             // 饥饿回调发生在 decoder.feed 内部，所以引发饥饿的那一帧不会被当作恢复用的关键帧。
             if (key) keyFrameRecovery.onKeyFrame(SystemClock.elapsedRealtime())?.let {
-                dispatch { record(LogLevel.INFO, "饥饿后等到关键帧 ${it.waitedMs} ms，期间主动请求 ${it.requests} 次") }
+                decoderEvent("饥饿后IDR到达，等待=${it.waitedMs}ms（尚未确认入队）", SystemClock.elapsedRealtime())
             }
             var frame = bytes
             if (instrumentWaitingForKey) {
@@ -1833,8 +1881,15 @@ class ProjectionService : Service() {
                 val picture = pps ?: return
                 frame = Avc.join(Avc.join(serial, picture), bytes)
                 instrumentWaitingForKey = false
+                decoderEvent("首个完整IDR到达（尚未确认入队）", SystemClock.elapsedRealtime())
             }
+            val feedStarted = if (instrumentFirstQueued) 0L else SystemClock.elapsedRealtime()
+            val queuedBefore = decoder.queuedFrames
             decoder.feed(frame, 0, frame.size, lastPts, width, height)
+            if (!instrumentFirstQueued && decoder.queuedFrames > queuedBefore) {
+                instrumentFirstQueued = true
+                decoderEvent("首次入队已确认，feed区间起点=${feedStarted}ms", SystemClock.elapsedRealtime())
+            }
         }
 
         private fun report(width: Int, height: Int) {
@@ -1863,7 +1918,7 @@ class ProjectionService : Service() {
             dispatch { mutableState.update { it.copy(source = description, width = actualWidth, height = actualHeight) } }
             if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
                 lastRequested = now
-                receiver.execute { requestFrame() }
+                receiver.execute { requestFrame("手机预览等待关键帧") }
             }
         }
 
@@ -1905,6 +1960,7 @@ class ProjectionService : Service() {
         fun close() {
             val started = SystemClock.elapsedRealtime()
             closed = true
+            interruptDecoderWait("会话关闭")
             runCatching { routing?.unregisterAudioDeviceCallback(devices) }
             link.stop()
             val linkStopped = SystemClock.elapsedRealtime()
