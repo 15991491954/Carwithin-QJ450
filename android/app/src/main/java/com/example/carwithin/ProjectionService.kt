@@ -1865,11 +1865,16 @@ class ProjectionService : Service() {
         }
 
         fun requestFrame(reason: String = "显式请求") {
-            val at = SystemClock.elapsedRealtime()
+            val startedAt = SystemClock.elapsedRealtime()
             val sent = !link.isClosed && link.requestKeyframe()
-            if (qj450) dispatch { record(LogLevel.INFO,
-                "CarLife 既有关键帧请求，起因=$reason，已发送=$sent，source=${System.identityHashCode(this)}，" +
-                    "事件elapsed=${at}ms，通知延迟=${SystemClock.elapsedRealtime() - at}ms") }
+            val returnedAt = SystemClock.elapsedRealtime()
+            if (qj450) dispatch {
+                val notifiedAt = SystemClock.elapsedRealtime()
+                record(LogLevel.INFO,
+                    "CarLife 既有关键帧请求，起因=$reason，已发送=$sent，source=${System.identityHashCode(this)}，" +
+                        "请求开始elapsed=${startedAt}ms，请求返回elapsed=${returnedAt}ms，通知处理elapsed=${notifiedAt}ms，" +
+                        "请求调用耗时=${returnedAt - startedAt}ms，通知延迟=${notifiedAt - returnedAt}ms")
+            }
         }
 
         @Synchronized
