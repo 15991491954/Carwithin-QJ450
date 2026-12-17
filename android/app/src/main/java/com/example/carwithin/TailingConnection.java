@@ -131,7 +131,7 @@ final class TailingConnection implements AutoCloseable {
                 if (profile.hondaWake() && identified.getCount()==0) break;
                 if (profile.qianjiang()) {
                     if (error instanceof WakeConnectTimeout) connectTimeouts++;
-                    if (attempt == 4 && connectTimeouts == 4 && canProbe()) listener.probeConnectTimeouts(this::canProbe);
+                    if (attempt == 4 && connectTimeouts == 4 && canProbe()) listener.probeConnectTimeouts(this::probeDiagnosticsActive);
                     if (error instanceof ProtocolException) break;
                     if(shouldRetryEasyConnProbe(true,attempt,shouldAbortSessionWait(closed,cancelled))) continue;
                     if (!closed && !cancelled) listener.warn("EasyConn 等待仪表回连", "首轮探测结束，保留监听并每2秒重试，等待期限60秒");
@@ -174,6 +174,11 @@ final class TailingConnection implements AutoCloseable {
     }
 
     private synchronized boolean canProbe() {
+        return probeDiagnosticsActive();
+    }
+
+    /** Called by main-thread diagnostics. These volatile flags require no connection monitor. */
+    private boolean probeDiagnosticsActive() {
         return !callbackAccepted && !wakeAccepted && !closed && !cancelled;
     }
 
