@@ -2,6 +2,8 @@ package android.net.wifi.p2p;
 
 import android.content.ContextWrapper;
 import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
 import com.example.carwithin.P2pController;
 import com.example.carwithin.Target;
 import java.lang.reflect.*;
@@ -41,6 +43,56 @@ public class P2pDiscoveryTest {
         assertEquals(0, manager.connects);
     }
 
+    @Test public void discoveryFailureAfterPeerEventDoesNotFailAcceptedConnection() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.queries = new ArrayList<>();
+        manager.discoveries = new ArrayList<>();
+        P2pController controller = controller(manager, true);
+        Handler handler = new Handler(Looper.getMainLooper());
+        set(controller, "main", handler);
+        invoke(controller, "findTarget", new Class[]{int.class,long.class,boolean.class},
+                0, Long.MAX_VALUE, true);
+        invoke(controller, "refreshPeers", new Class[]{});
+
+        try {
+            manager.queries.get(0).onPeersAvailable(emptyPeers());
+            assertEquals(1, manager.discoveries.size());
+            manager.queries.get(1).onPeersAvailable(peers());
+            assertEquals(1, manager.connects);
+
+            manager.discoveries.get(0).onFailure(2);
+
+            assertTrue("late scan failure ended the accepted connection", (Boolean)get(controller, "connecting"));
+            assertTrue("accepted P2P request was cleared", (Boolean)get(controller, "requestedConnection"));
+            assertNotNull("selected instrument was cleared", get(controller, "target"));
+        } finally {
+            handler.removeCallbacksAndMessages(null);
+        }
+    }
+
+    @Test public void discoveryFailureBeforeConnectionStillEndsSearch() throws Exception {
+        RecordingManager manager = allocate(RecordingManager.class);
+        manager.queries = new ArrayList<>();
+        manager.discoveries = new ArrayList<>();
+        P2pController controller = controller(manager, true);
+        Handler handler = new Handler(Looper.getMainLooper());
+        set(controller, "main", handler);
+        invoke(controller, "findTarget", new Class[]{int.class,long.class,boolean.class},
+                0, Long.MAX_VALUE, true);
+
+        try {
+            manager.queries.get(0).onPeersAvailable(emptyPeers());
+            assertEquals(1, manager.discoveries.size());
+
+            manager.discoveries.get(0).onFailure(2);
+
+            assertFalse("scan failure left the search active", (Boolean)get(controller, "connecting"));
+            assertNull("scan failure kept an invalid target", get(controller, "target"));
+        } finally {
+            handler.removeCallbacksAndMessages(null);
+        }
+    }
+
     private P2pController controller(RecordingManager manager, boolean qj) throws Exception {
         P2pController controller = allocate(P2pController.class);
         set(controller, "manager", manager);
@@ -66,6 +118,11 @@ public class P2pDiscoveryTest {
         list.peers = List.of(peer);
         return list;
     }
+    private WifiP2pDeviceList emptyPeers() throws Exception {
+        PeerList list = allocate(PeerList.class);
+        list.peers = List.of();
+        return list;
+    }
     private static void invoke(Object target, String name, Class[] types, Object... args) throws Exception {
         Method method = target.getClass().getDeclaredMethod(name, types);
         method.setAccessible(true);
@@ -75,6 +132,11 @@ public class P2pDiscoveryTest {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         field.set(target,value);
+    }
+    private static Object get(Object target, String name) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
     private static <T> T allocate(Class<T> type) throws Exception {
         Class<?> unsafe = Class.forName("sun.misc.Unsafe");
@@ -92,8 +154,10 @@ public class P2pDiscoveryTest {
     }
     static class RecordingManager extends WifiP2pManager {
         List<PeerListListener> queries;
+        List<ActionListener> discoveries;
         int connects;
         @Override public void requestPeers(Channel channel, PeerListListener listener) { queries.add(listener); }
+        @Override public void discoverPeers(Channel channel, ActionListener listener) { discoveries.add(listener); }
         @Override public void connect(Channel channel, WifiP2pConfig config, ActionListener listener) { connects++; }
     }
 }

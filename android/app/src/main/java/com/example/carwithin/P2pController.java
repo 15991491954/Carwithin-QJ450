@@ -157,7 +157,17 @@ public final class P2pController {
                 fail("未找到所选仪表，请开启仪表投屏后重试");
                 return;
             }
-            if(startDiscovery)manager.discoverPeers(channel,action("扫描仪表",()->{},gen));
+            if(startDiscovery)manager.discoverPeers(channel,new WifiP2pManager.ActionListener() {
+                @Override public void onSuccess() {}
+                @Override public void onFailure(int reason) {
+                    if(!current(gen)||!connecting)return;
+                    if(requestedConnection||awaitingGroup||route!=null) {
+                        listener.log("忽略连接请求发起后的 P2P 扫描失败（"+reason+"）");
+                        return;
+                    }
+                    fail("扫描仪表失败（"+reason+"），请检查 Wi-Fi 和仪表状态");
+                }
+            });
             main.postDelayed(()->findTarget(gen,deadline,false),800);
         });
     }
