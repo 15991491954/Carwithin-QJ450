@@ -129,6 +129,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1093,19 +1094,28 @@ class MainActivity : ComponentActivity() {
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 ModelSelector(service, state)
-                InstrumentStartupIndicator(state.instrumentStartup)
                 Button(
                     onClick = {
-                        if (state.carLifeRunning) service.stopCarLife()
+                        if (state.carLifeRunning || state.instrumentStartup != null) service.stopCarLife()
                         else startLocalCarLife(service)
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("home-carlife-action"),
                     shape = RoundedCornerShape(15.dp),
                 ) {
-                    Icon(if (state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
-                        else Icons.Outlined.PlayArrow, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife", textAlign = TextAlign.Center)
+                    if (state.instrumentStartup != null) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp).testTag("home-instrument-startup-spinner"),
+                            color = colors.onPrimary,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在连接 · 点击停止", textAlign = TextAlign.Center)
+                    } else {
+                        Icon(if (state.carLifeRunning) ImageVector.vectorResource(R.drawable.ic_stop_screen)
+                            else Icons.Outlined.PlayArrow, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife", textAlign = TextAlign.Center)
+                    }
                 }
                 if (fullAmapEnabled && state.carLifeRunning) {
                     // The car host may bring its own desktop back; this returns to the phone map without ending guidance.
