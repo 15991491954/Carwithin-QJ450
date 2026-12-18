@@ -880,7 +880,7 @@ class ProjectionService : Service() {
         if (output != null && !state.value.testPattern) session.enableInstrument(true)
         main.postDelayed({
             if (source === session && !session.hasPicture) {
-                receiver.execute { session.link.requestKeyframe() }
+                receiver.execute { session.requestFrame("首帧超时补发") }
             }
         }, connectTimeout + 5_000)
         main.postDelayed({
