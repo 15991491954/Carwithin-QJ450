@@ -173,6 +173,7 @@ public final class CarLifeLink {
     private int protocolMinor;
     private boolean deferredChannels;
     private boolean officialDeviceInfo;
+    private boolean exactCanvas;
     private volatile boolean cmdLoopStarted;
     private volatile boolean versionSent;
     /**
@@ -217,6 +218,11 @@ public final class CarLifeLink {
         this.protocolMinor = protocolMinor;
         this.deferredChannels = deferredChannels;
         this.officialDeviceInfo = officialDeviceInfo;
+    }
+
+    /** Independent of the device-info dialect. Baidu otherwise maps custom sizes to 16:9. */
+    public void preferExactCanvas() {
+        exactCanvas = true;
     }
 
     public int getCanvasWidth() {
@@ -769,7 +775,8 @@ public final class CarLifeLink {
             Proto.Writer feature = new Proto.Writer().str(1, "CONTENT_ENCRYPTION").int32(2, 1);
             // CarWith keeps its own resolution policy unless it is told to disable it; without this the
             // canvas asked for in 0x18007 can come back with a different height (1024×608 → 1024×576).
-            Proto.Writer resolution = officialDeviceInfo
+            // Independent Baidu CarLife+ needs the same feature for custom canvases.
+            Proto.Writer resolution = officialDeviceInfo || exactCanvas
                     ? new Proto.Writer().str(1, "DISABLE_RESOLUTION_OPTION").int32(2, 1)
                     : null;
             Proto.Writer body = new Proto.Writer().int32(1, resolution == null ? 1 : 2)
