@@ -670,6 +670,7 @@ final class TailingConnection implements AutoCloseable {
         boolean keepaliveStarted = false;
         while (!closed) {
             TailingProtocol.Message request=TailingProtocol.read(socket.getInputStream(),true);
+            check();
             int command=request.command();
             if (profile.qianjiang()) qjCommandLog.recordControl(command);
             if (controlLogs<80 || controlLogs%100==0)
@@ -1082,6 +1083,7 @@ final class TailingConnection implements AutoCloseable {
         socket.setSoTimeout(0);
         while (!closed) {
             var request=TailingProtocol.readAuxiliary(socket.getInputStream());
+            check();
             if (profile.qianjiang()) qjCommandLog.recordMedia(request.command());
             byte[] response;
             switch (request.command()) {
