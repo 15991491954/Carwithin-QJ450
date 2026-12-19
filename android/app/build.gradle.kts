@@ -14,8 +14,8 @@ android {
         applicationId = "com.carwithin.dev"
         minSdk = 26
         targetSdk = 36
-        versionCode = 95
-        versionName = "1.1.45"
+        versionCode = 101
+        versionName = "1.1.51"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

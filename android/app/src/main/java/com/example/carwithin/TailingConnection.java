@@ -94,6 +94,7 @@ final class TailingConnection implements AutoCloseable {
     private volatile boolean closed;
     private volatile Socket video;
     private volatile IOException failure;
+    private final Object sessionStateLock = new Object();
     private volatile boolean callbackAccepted;
     private volatile boolean wakeAccepted;
     private IOException lastProbeFailure;
@@ -447,6 +448,7 @@ final class TailingConnection implements AutoCloseable {
             while(!closed && !s.isClosed()) {
                 pullReadStartedAt=android.os.SystemClock.elapsedRealtime();
                 TailingProtocol.Auxiliary request=TailingProtocol.readAuxiliary(in);
+                check();
                 pullReadCompletedAt=android.os.SystemClock.elapsedRealtime();
                 pullReadTime.add(pullReadCompletedAt-pullReadStartedAt);
                 requests++;
@@ -922,7 +924,7 @@ final class TailingConnection implements AutoCloseable {
     }
 
     /** 按官方流程为 0x104a0 启动 OTA FTP 服务，并返回 0x20280 的 JSON 结果。 */
-    private String startOtaFtp(TailingProtocol.Message request) {
+    private String startOtaFtp(TailingProtocol.Message request) throws IOException {
         int dataPort=11025,ctrlPort=11026;
         String user="";
         try {
@@ -934,6 +936,7 @@ final class TailingConnection implements AutoCloseable {
             // 载荷不是 JSON 时仍按默认端口启动，避免因为解析失败让仪表超时。
         }
         synchronized(this) {
+            check();
             if(otaFtp!=null) {
                 try{otaFtp.close();}catch(Exception ignored){}
                 otaFtp=null;
@@ -1109,8 +1112,6 @@ final class TailingConnection implements AutoCloseable {
                     int sourceWidth=config.length>=2?Short.toUnsignedInt(fields.getShort(0)):0;
                     int sourceHeight=config.length>=4?Short.toUnsignedInt(fields.getShort(2)):0;
                     boolean requestedPushMode=requestedFps!=0;
-                    // 官方 ReqConfigCapture.getBitRate()：直接采用仪表值，0 时回落 3 Mbps。
-                    if(profile.qianjiang()) mediaBitrate=QianjiangEncoder.bitrate(requestedBitRate);
                     response=profile.qianjiang() ? easyConnQianjiangCaptureReply(request.payload())
                         : profile.travel23() ? travel23CaptureReply(request.payload()) : profile.zontes150D()
                         ? zontes150DCaptureReply(request.payload(),signedIdentity)
@@ -1136,13 +1137,17 @@ final class TailingConnection implements AutoCloseable {
                         +"，videoType="+videoType
                         +"，extend="+extendProtocol
                         +"，配置应答="+response.length+"字节");
-                    synchronized (this) {
+                    synchronized (sessionStateLock) {
+                        check();
                         if (mediaWidth!=0) {
                             if (width!=mediaWidth || height!=mediaHeight)
                                 throw new IOException("EasyConn 会话内媒体尺寸改变");
                             if (requestedPushMode!=pushMode)
                                 throw new IOException("EasyConn TCP 10921 会话内传输模式改变");
                         }
+                        // 只在会话仍活动且配置通过一致性检查后提交码率，避免部分应用停止后的请求状态。
+                        // 官方 ReqConfigCapture.getBitRate()：直接采用仪表值，0 时回落 3 Mbps。
+                        if(profile.qianjiang()) mediaBitrate=QianjiangEncoder.bitrate(requestedBitRate);
                         pushMode=requestedPushMode;
                         mediaHeight=height;
                         mediaWidth=width;
@@ -1356,8 +1361,10 @@ final class TailingConnection implements AutoCloseable {
     void cancelVideoRead() {
         Socket socket=video;
         // Wake a blocked frame request and abort the startup wait so ports are released promptly.
-        videoCancelled=true;
-        cancelled=true;
+        synchronized (sessionStateLock) {
+            videoCancelled=true;
+            cancelled=true;
+        }
         if (profile.qianjiang()) for (Closeable resource : resources) {
             if (resource instanceof Socket probe && probe.getPort()==10930) try { probe.close(); } catch(IOException ignored) {}
         }
@@ -1374,24 +1381,37 @@ final class TailingConnection implements AutoCloseable {
         if(failure!=null) return failure;
         return closed?new IOException(brand+"会话已停止"):null;
     }
-    private void check()throws IOException {IOException problem=sessionProblem(failure,closed,brand());if(problem!=null)throw problem;}
+    private void check()throws IOException {
+        IOException currentFailure=failure;
+        if(currentFailure!=null)throw currentFailure;
+        if(cancelled)throw new IOException(brand()+"会话已取消");
+        IOException problem=sessionProblem(null,closed,brand());
+        if(problem!=null)throw problem;
+    }
     static boolean shouldCheckEncoderHealth(boolean qianjiang,boolean hasConnection) {
         return qianjiang && hasConnection;
     }
     /** Called by the QJ450 encoder loop even before the first frame is available. */
     void checkHealth()throws IOException {check();}
     private void fail(Exception e) {
-        synchronized (this) {
-            if (closed || failure != null) return;
+        synchronized (sessionStateLock) {
+            if (cancelled || closed || failure != null) return;
             failure = e instanceof IOException ? (IOException)e : new IOException(e);
         }
         close();
     }
     @Override public void close(){
-        cancelled=true;closed=true;
+        synchronized (sessionStateLock) {
+            cancelled=true;
+            closed=true;
+        }
+        OtaFtpServer ftp;
+        synchronized (this) {
+            ftp=otaFtp;
+            otaFtp=null;
+        }
         String summary=profile.qianjiang()?qjCommandLog.closeSummary():null;
         if(summary!=null)listener.log(summary);
-        OtaFtpServer ftp=otaFtp;otaFtp=null;
         if(ftp!=null)try{ftp.close();}catch(Exception ignored){}
         for(Closeable c:resources)try{c.close();}catch(IOException ignored){}
         threads.shutdownNow();
