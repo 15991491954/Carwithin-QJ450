@@ -6,10 +6,31 @@ import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.net.Socket
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class TailingConnectionStopRaceTest {
+    @Test
+    fun laterChannelFailureDoesNotReplaceTheFirstRecordedCause() {
+        val connection = newConnection()
+        val firstFailure = IOException("TCP 10920 首先断开")
+        val failureField = TailingConnection::class.java.getDeclaredField("failure").apply {
+            isAccessible = true
+            set(connection, firstFailure)
+        }
+        val fail = TailingConnection::class.java.getDeclaredMethod("fail", Exception::class.java).apply {
+            isAccessible = true
+        }
+
+        try {
+            fail.invoke(connection, IOException("TCP 10921 后续断开"))
+            assertSame(firstFailure, failureField.get(connection))
+        } finally {
+            connection.close()
+        }
+    }
+
     @Test
     fun controlRequestReadAtStopDoesNotProduceAReply() {
         val connection = newConnection()

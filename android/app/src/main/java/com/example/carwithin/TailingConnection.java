@@ -1380,7 +1380,13 @@ final class TailingConnection implements AutoCloseable {
     }
     /** Called by the QJ450 encoder loop even before the first frame is available. */
     void checkHealth()throws IOException {check();}
-    private void fail(Exception e){if(!closed){failure=e instanceof IOException?(IOException)e:new IOException(e);close();}}
+    private void fail(Exception e) {
+        synchronized (this) {
+            if (closed || failure != null) return;
+            failure = e instanceof IOException ? (IOException)e : new IOException(e);
+        }
+        close();
+    }
     @Override public void close(){
         cancelled=true;closed=true;
         String summary=profile.qianjiang()?qjCommandLog.closeSummary():null;
