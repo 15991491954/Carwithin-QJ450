@@ -69,7 +69,6 @@ internal enum class LocalCarLifeHost(
 
     companion object {
         private const val HONOR_CARLIFE_ADAPTER = "com.baidu.carlife.honor"
-        const val DOWNLOAD_URL = "https://carlife.baidu.com/"
 
         @Suppress("DEPRECATION")
         fun installed(activity: Activity): List<LocalCarLifeHost> = installed { name ->

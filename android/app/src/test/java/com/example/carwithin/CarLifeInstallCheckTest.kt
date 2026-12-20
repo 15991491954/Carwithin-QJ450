@@ -28,7 +28,13 @@ class CarLifeInstallCheckTest {
     }
 
     @Test
-    fun downloadEntryPointsToBaiduCarLifeSite() {
-        assertEquals("https://carlife.baidu.com/", LocalCarLifeHost.DOWNLOAD_URL)
+    fun storeEntrySearchesAppStoreWithoutOpeningWebsite() {
+        assertEquals("market://search?q=CarLife", CarLifeStore.SEARCH_URI)
+        assertFalse(CarLifeStore.SEARCH_URI.startsWith("http"))
+        assertTrue("com.xiaomi.market" in CarLifeStore.STORE_PACKAGES)
+        assertTrue("com.heytap.market" in CarLifeStore.STORE_PACKAGES)
+        assertTrue("com.bbk.appstore" in CarLifeStore.STORE_PACKAGES)
+        assertTrue("com.huawei.appmarket" in CarLifeStore.STORE_PACKAGES)
+        assertTrue("com.android.vending" in CarLifeStore.STORE_PACKAGES)
     }
 }

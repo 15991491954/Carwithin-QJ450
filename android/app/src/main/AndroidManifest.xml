@@ -28,6 +28,14 @@
         <package android:name="com.baidu.carlife" />
         <package android:name="com.baidu.carlife.honor" />
         <package android:name="com.hihonor.auto" />
+        <package android:name="com.xiaomi.market" />
+        <package android:name="com.heytap.market" />
+        <package android:name="com.oppo.market" />
+        <package android:name="com.bbk.appstore" />
+        <package android:name="com.huawei.appmarket" />
+        <package android:name="com.hihonor.appmarket" />
+        <package android:name="com.sec.android.app.samsungapps" />
+        <package android:name="com.android.vending" />
     </queries>
 
     <application

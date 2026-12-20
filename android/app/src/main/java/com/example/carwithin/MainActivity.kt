@@ -1104,7 +1104,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (carLifeMissing) CarLifeMissingCard(
                     adapterOnly = honorAdapterNeedsHost,
-                    onDownload = { open(LocalCarLifeHost.DOWNLOAD_URL) },
+                    onOpenStore = { CarLifeStore.open(this@MainActivity) },
                     onRecheck = ::refreshInstalledHosts,
                 )
                 if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost && !carLifeMissing) {
@@ -1711,7 +1711,7 @@ private val Gray = UiColor(0xFF686870)
 @Composable
 internal fun CarLifeMissingCard(
     adapterOnly: Boolean,
-    onDownload: () -> Unit,
+    onOpenStore: () -> Unit,
     onRecheck: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1728,22 +1728,20 @@ internal fun CarLifeMissingCard(
             }
             Text(
                 if (adapterOnly) {
-                    "检测到荣耀内置转换盒组件，但它不能作为同机 CarLife 来源。请安装独立百度 CarLife+，安装后返回本页会自动重新检测。"
+                    "检测到荣耀内置转换盒组件，但它不能作为同机 CarLife 来源。请到手机应用商店搜索「CarLife」下载安装独立百度 CarLife+，安装后返回本页会自动重新检测。"
                 } else {
-                    "CarWithin 需要手机已安装 CarLife 才能接收并投送画面。请安装系统车联组件（OPPO Car+、小米 CarWith、vivo Jovi InCar、荣耀车联）或独立百度 CarLife+。安装后返回本页会自动重新检测。"
+                    "CarWithin 需要手机已安装 CarLife 才能接收并投送画面。请到手机应用商店搜索「CarLife」下载安装；系统车联组件（OPPO Car+、小米 CarWith、vivo Jovi InCar、荣耀车联）也同样可用。安装后返回本页会自动重新检测。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = onDownload,
-                    modifier = Modifier.weight(1f).testTag("home-carlife-download"),
-                ) { Text("下载 CarLife+") }
-                FilledTonalButton(
-                    onClick = onRecheck,
-                    modifier = Modifier.weight(1f).testTag("home-carlife-recheck"),
-                ) { Text("重新检测") }
-            }
+            Button(
+                onClick = onOpenStore,
+                modifier = Modifier.fillMaxWidth().testTag("home-carlife-store"),
+            ) { Text("去应用商店搜索 CarLife") }
+            TextButton(
+                onClick = onRecheck,
+                modifier = Modifier.align(Alignment.End).testTag("home-carlife-recheck"),
+            ) { Text("重新检测") }
         }
     }
 }
