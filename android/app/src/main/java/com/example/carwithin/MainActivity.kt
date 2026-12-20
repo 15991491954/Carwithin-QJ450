@@ -284,9 +284,12 @@ class MainActivity : ComponentActivity() {
     private val hostPreferences by lazy { getPreferences(MODE_PRIVATE) }
     private var preferredHost by mutableStateOf<LocalCarLifeHost?>(null)
     private var installedHosts by mutableStateOf(emptyList<LocalCarLifeHost>())
+    private var hostsChecked by mutableStateOf(false)
     private var backgroundActivityUnrestricted by mutableStateOf(false)
     private val selectedHost: LocalCarLifeHost?
         get() = LocalCarLifeHost.resolve(preferredHost, installedHosts)
+    private val carLifeMissing: Boolean
+        get() = isCarLifeMissing(hostsChecked, installedHosts)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -294,6 +297,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val savedHost = hostPreferences.getString("carlife_host", null)
         preferredHost = LocalCarLifeHost.entries.firstOrNull { it.name == savedHost }
+        refreshInstalledHosts()
         refreshBackgroundActivityStatus()
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { CarWithinTheme { Interface() } }
@@ -305,12 +309,17 @@ class MainActivity : ComponentActivity() {
         resumed = true
         projection?.resumeAntBattery()
         unrestricted = isUnrestricted()
-        installedHosts = LocalCarLifeHost.installed(this)
+        refreshInstalledHosts()
         refreshBackgroundActivityStatus()
+        runCarLifeShortcut()
+    }
+
+    private fun refreshInstalledHosts() {
+        installedHosts = LocalCarLifeHost.installed(this)
         honorAdapterNeedsHost = LocalCarLifeHost.honorAdapterNeedsSeparateHost { name ->
             runCatching { packageManager.getPackageInfo(name, 0) }.isSuccess
         }
-        runCarLifeShortcut()
+        hostsChecked = true
     }
 
     override fun onStart() {
@@ -345,6 +354,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startLocalCarLife(service: ProjectionService) {
+        if (carLifeMissing) {
+            service.record("未检测到 CarLife，请先安装兼容车联组件或百度 CarLife+")
+            return
+        }
         val host = selectedHost
         if (!service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission(), host = host)) return
         service.setFullAmapPending(fullAmapEnabled)
@@ -1082,13 +1095,19 @@ class MainActivity : ComponentActivity() {
                                 selectedHost != null -> selectedHost?.title.orEmpty()
                                 LocalCarLifeHost.HONOR in installedHosts -> "请在设置中选择荣耀车联（实验）"
                                 honorAdapterNeedsHost -> "荣耀内置转换盒不支持同机连接"
+                                carLifeMissing -> "未检测到 CarLife"
                                 else -> "需要兼容车联组件"
                             },
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
-                if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost) {
+                if (carLifeMissing) CarLifeMissingCard(
+                    adapterOnly = honorAdapterNeedsHost,
+                    onDownload = { open(LocalCarLifeHost.DOWNLOAD_URL) },
+                    onRecheck = ::refreshInstalledHosts,
+                )
+                if (!state.carLifeRunning && selectedHost == null && honorAdapterNeedsHost && !carLifeMissing) {
                     Text(if (LocalCarLifeHost.HONOR in installedHosts) "请选择荣耀车联，或安装百度 CarLife+。"
                         else "请安装百度 CarLife+ 后重试。",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -1099,6 +1118,7 @@ class MainActivity : ComponentActivity() {
                         if (state.carLifeRunning || state.instrumentStartup != null) service.stopCarLife()
                         else startLocalCarLife(service)
                     },
+                    enabled = state.carLifeRunning || state.instrumentStartup != null || !carLifeMissing,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("home-carlife-action"),
                     shape = RoundedCornerShape(15.dp),
                 ) {
@@ -1687,6 +1707,46 @@ private val Red = UiColor(0xFFBA3650)
 private val Purple = UiColor(0xFF9E33B7)
 private val Green = UiColor(0xFF357E46)
 private val Gray = UiColor(0xFF686870)
+
+@Composable
+internal fun CarLifeMissingCard(
+    adapterOnly: Boolean,
+    onDownload: () -> Unit,
+    onRecheck: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        color = colors.errorContainer,
+        contentColor = colors.onErrorContainer,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().testTag("home-carlife-missing"),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Info, null, modifier = Modifier.size(22.dp))
+                Text("未检测到 CarLife", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                if (adapterOnly) {
+                    "检测到荣耀内置转换盒组件，但它不能作为同机 CarLife 来源。请安装独立百度 CarLife+，安装后返回本页会自动重新检测。"
+                } else {
+                    "CarWithin 需要手机已安装 CarLife 才能接收并投送画面。请安装系统车联组件（OPPO Car+、小米 CarWith、vivo Jovi InCar、荣耀车联）或独立百度 CarLife+。安装后返回本页会自动重新检测。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier.weight(1f).testTag("home-carlife-download"),
+                ) { Text("下载 CarLife+") }
+                FilledTonalButton(
+                    onClick = onRecheck,
+                    modifier = Modifier.weight(1f).testTag("home-carlife-recheck"),
+                ) { Text("重新检测") }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun InstrumentStartupIndicator(progress: InstrumentStartupProgress?) {

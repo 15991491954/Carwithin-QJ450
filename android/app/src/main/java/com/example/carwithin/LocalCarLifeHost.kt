@@ -69,6 +69,7 @@ internal enum class LocalCarLifeHost(
 
     companion object {
         private const val HONOR_CARLIFE_ADAPTER = "com.baidu.carlife.honor"
+        const val DOWNLOAD_URL = "https://carlife.baidu.com/"
 
         @Suppress("DEPRECATION")
         fun installed(activity: Activity): List<LocalCarLifeHost> = installed { name ->
@@ -91,3 +92,6 @@ internal enum class LocalCarLifeHost(
             preferred?.takeIf { it in available } ?: available.firstOrNull { it != HONOR }
     }
 }
+
+internal fun isCarLifeMissing(checked: Boolean, installed: List<LocalCarLifeHost>): Boolean =
+    checked && installed.isEmpty()
